@@ -9,7 +9,6 @@ jobs:
    build-apk:
     runs-on: ubuntu-latest
     steps:
-  
     - name: Descargar código del repositorio
       uses: actions/checkout@v4
   
@@ -23,9 +22,6 @@ jobs:
       uses: gradle/actions/setup-gradle@v4
       with:
         gradle-version: '8.7'
-  
-    - name: Configurar Android SDK
-      uses: android-actions/setup-android@v3
   
     - name: Generar estructura mínima del proyecto Android
       run: |
@@ -142,3 +138,6 @@ jobs:
       with:
         name: JARVIS-APK
         path: app/build/outputs/apk/debug/app-debug.apk
+        with:
+          name: JARVIS-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
