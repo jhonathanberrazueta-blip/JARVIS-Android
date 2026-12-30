@@ -7,7 +7,9 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.SearchManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -20,7 +22,6 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
@@ -31,7 +32,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.AlarmClock
-import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.RecognitionListener
@@ -39,6 +39,8 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -48,6 +50,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
@@ -59,180 +62,134 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
-import java.util.concurrent.Executors
+import java.util.regex.Pattern
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.min
-import kotlin.math.sin
 
+// =============================================================================
+// ACTIVIDAD PRINCIPAL CON DISEÑO HUD HOLOGRÁFICO (REACTOR ARC)
+// =============================================================================
 class MainActivity : AppCompatActivity() {
 
-    companion object {
-        private const val REQ_PERMISSIONS = 1001
-        var onEstadoCallback: ((String) -> Unit)? = null
-        var onErrorCallback: ((String) -> Unit)? = null
-        var onServiceStateCallback: ((Boolean) -> Unit)? = null
-        var onAudioLevelCallback: ((Float) -> Unit)? = null
-        var onSpeakingCallback: ((Boolean) -> Unit)? = null
-    }
-
     private lateinit var arcView: JarvisArcView
-    private lateinit var tvEstado: TextView
-    private lateinit var tvError: TextView
+    private lateinit var tvStatus: TextView
+    private lateinit var tvResponse: TextView
     private var serviceActive = false
+
+    private val statusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val status = intent?.getStringExtra(JarvisVoiceService.EXTRA_STATUS) ?: return
+            val response = intent.getStringExtra(JarvisVoiceService.EXTRA_RESPONSE)
+            val isActive = intent.getBooleanExtra(JarvisVoiceService.EXTRA_ACTIVE, serviceActive)
+            serviceActive = isActive
+            tvStatus.text = status
+            if (!response.isNullOrBlank()) {
+                tvResponse.text = response
+            }
+            arcView.setActive(serviceActive)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Pantalla completa oscura estilo HUD
-        window.statusBarColor = Color.parseColor("#020814")
-        window.navigationBarColor = Color.parseColor("#020814")
-
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#020814"))
-            setPadding(40, 60, 40, 60)
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(Color.parseColor("#040812"))
+            setPadding(48, 80, 48, 64)
         }
 
-        val arcContainer = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
+        val spacerTop = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
         }
+
+        val arcSize = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, 270f, resources.displayMetrics
+        ).toInt()
 
         arcView = JarvisArcView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            setOnClickListener {
-                alternarJarvis()
-            }
+            layoutParams = LinearLayout.LayoutParams(arcSize, arcSize)
+            setOnClickListener { toggleJarvisService() }
         }
-        arcContainer.addView(arcView)
 
-        tvEstado = TextView(this).apply {
-            text = "TOCA EL NÚCLEO PARA ACTIVAR"
-            textSize = 13f
-            letterSpacing = 0.14f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        val spacerBottom = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
+        }
+
+        tvStatus = TextView(this).apply {
+            text = "EN ESPERA • TOCA EL REACTOR"
             setTextColor(Color.parseColor("#00F0FF"))
+            textSize = 14f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(16, 20, 16, 8)
+            letterSpacing = 0.08f
+            setPadding(0, 24, 0, 12)
         }
 
-        tvError = TextView(this).apply {
+        tvResponse = TextView(this).apply {
             text = ""
-            textSize = 11f
-            setTextColor(Color.parseColor("#F87171"))
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 13f
             gravity = Gravity.CENTER
-            visibility = View.GONE
-            setPadding(24, 8, 24, 8)
+            maxLines = 4
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(16, 0, 16, 16)
         }
 
-        root.addView(arcContainer)
-        root.addView(tvEstado)
-        root.addView(tvError)
+        root.addView(spacerTop)
+        root.addView(arcView)
+        root.addView(spacerBottom)
+        root.addView(tvStatus)
+        root.addView(tvResponse)
         setContentView(root)
 
-        // Callbacks en tiempo real desde el servicio
-        onEstadoCallback = { estado ->
-            runOnUiThread {
-                tvEstado.text = estado
-            }
-        }
-        onErrorCallback = { err ->
-            runOnUiThread {
-                if (err.isBlank()) {
-                    tvError.text = ""
-                    tvError.visibility = View.GONE
-                } else {
-                    tvError.text = err
-                    tvError.visibility = View.VISIBLE
-                }
-            }
-        }
-        onServiceStateCallback = { activo ->
-            runOnUiThread {
-                serviceActive = activo
-                arcView.setActive(activo)
-                tvEstado.text = if (activo) {
-                    "ESCUCHA ACTIVA • DI \"JARVIS\""
-                } else {
-                    "EN ESPERA • TOCA PARA ACTIVAR"
-                }
-            }
-        }
-        onAudioLevelCallback = { rms ->
-            runOnUiThread {
-                arcView.setAudioLevel(rms)
-            }
-        }
-        onSpeakingCallback = { speaking ->
-            runOnUiThread {
-                arcView.setSpeaking(speaking)
-            }
+        val filter = IntentFilter(JarvisVoiceService.ACTION_STATUS_UPDATE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(statusReceiver, filter)
         }
 
         solicitarPermisosBase()
         serviceActive = JarvisVoiceService.isRunning
         arcView.setActive(serviceActive)
+        if (serviceActive) {
+            tvStatus.text = "ESCUCHA ACTIVA EN SEGUNDO PLANO • DI \"JARVIS\""
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Si el servicio ya está corriendo y el usuario acaba de conceder "Mostrar sobre otras apps",
+        // reintentamos mostrar la burbuja flotante automáticamente.
+        if (JarvisVoiceService.isRunning) {
+            val intent = Intent(this, JarvisVoiceService::class.java).apply {
+                action = JarvisVoiceService.ACTION_SHOW_BUBBLE
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        }
     }
 
     override fun onDestroy() {
-        onEstadoCallback = null
-        onErrorCallback = null
-        onServiceStateCallback = null
-        onAudioLevelCallback = null
-        onSpeakingCallback = null
         super.onDestroy()
-    }
-
-    private fun alternarJarvis() {
-        if (!tienePermisoAudio()) {
-            solicitarPermisosBase()
-            return
+        try {
+            unregisterReceiver(statusReceiver)
+        } catch (_: Exception) {
         }
-        if (serviceActive) {
-            val stopIntent = Intent(this, JarvisVoiceService::class.java).apply {
-                action = JarvisVoiceService.ACTION_STOP
-            }
-            startService(stopIntent)
-            serviceActive = false
-            arcView.setActive(false)
-            tvEstado.text = "EN ESPERA • TOCA PARA ACTIVAR"
-            tvError.visibility = View.GONE
-        } else {
-            val startIntent = Intent(this, JarvisVoiceService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(startIntent)
-            } else {
-                startService(startIntent)
-            }
-            serviceActive = true
-            arcView.setActive(true)
-            tvEstado.text = "ESCUCHA ACTIVA • DI \"JARVIS\""
-            tvError.visibility = View.GONE
-        }
-    }
-
-    private fun tienePermisoAudio(): Boolean {
-        return ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun solicitarPermisosBase() {
         val permisos = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.CAMERA,
-            Manifest.permission.READ_CALENDAR,
-            Manifest.permission.WRITE_CALENDAR
+            Manifest.permission.CAMERA
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             permisos.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -241,87 +198,96 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (faltantes.isNotEmpty()) {
-            ActivityCompat.requestPermissions(this, faltantes.toTypedArray(), REQ_PERMISSIONS)
+            ActivityCompat.requestPermissions(this, faltantes.toTypedArray(), 101)
         }
 
-        // Solicitar permiso de escritura de ajustes (para el brillo de pantalla)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(this)) {
+        // Solicitar permiso para burbuja flotante sobre otras aplicaciones
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            Toast.makeText(
+                this,
+                "Activa 'Mostrar sobre otras apps' para ver la burbuja de J.A.R.V.I.S.",
+                Toast.LENGTH_LONG
+            ).show()
             try {
-                val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
-                    data = Uri.parse("package:$packageName")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
                 startActivity(intent)
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         }
 
-        // Solicitar ignorar optimización de batería para que Android no detenga la escucha en segundo plano
+        // Ignorar optimización de batería para que no se cierre en segundo plano
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                try {
                     val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                         data = Uri.parse("package:$packageName")
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     startActivity(intent)
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun toggleJarvisService() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(
+                this, arrayOf(Manifest.permission.RECORD_AUDIO), 101
+            )
+            return
         }
 
-        // Solicitar permiso para la burbuja flotante sobre otras apps
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-            try {
-                val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
-                    data = Uri.parse("package:$packageName")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(intent)
-            } catch (_: Exception) {}
+        val intent = Intent(this, JarvisVoiceService::class.java)
+        if (JarvisVoiceService.isRunning) {
+            intent.action = JarvisVoiceService.ACTION_STOP
+            startService(intent)
+            serviceActive = false
+            tvStatus.text = "EN ESPERA • TOCA EL REACTOR"
+            tvResponse.text = ""
+        } else {
+            intent.action = JarvisVoiceService.ACTION_START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+            serviceActive = true
+            tvStatus.text = "INICIANDO J.A.R.V.I.S...."
         }
+        arcView.setActive(serviceActive)
     }
 }
 
-/**
- * Vista personalizada HUD estilo Reactor Arc de J.A.R.V.I.S.
- */
+// =============================================================================
+// VISTA PERSONALIZADA DEL REACTOR ARC HOLOGRÁFICO
+// =============================================================================
 class JarvisArcView(context: Context) : View(context) {
+    private var active = false
+    private var angle1 = 0f
+    private var angle2 = 0f
+    private val rect = RectF()
 
-    private var angleOuter = 0f
-    private var angleInner = 0f
-    private var isActive = false
-    private var isSpeaking = false
-    private var audioLevel = 0f
-
-    private val paintRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
-    private val paintGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-    }
-    private val paintCore = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
-    private val paintText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
         textAlign = Paint.Align.CENTER
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-    }
-    private val oval = RectF()
-
-    fun setActive(active: Boolean) {
-        isActive = active
-        invalidate()
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
 
-    fun setSpeaking(speaking: Boolean) {
-        isSpeaking = speaking
-        invalidate()
-    }
-
-    fun setAudioLevel(rms: Float) {
-        val norm = (rms.coerceIn(0f, 12f) / 12f)
-        audioLevel = audioLevel * 0.7f + norm * 0.3f
+    fun setActive(isActive: Boolean) {
+        active = isActive
         invalidate()
     }
 
@@ -329,596 +295,835 @@ class JarvisArcView(context: Context) : View(context) {
         super.onDraw(canvas)
         val cx = width / 2f
         val cy = height / 2f
-        val maxR = min(width, height) * 0.42f
-        if (maxR <= 0f) return
+        val r = (minOf(width, height) / 2f) * 0.92f
+        val mainColor = if (active) Color.parseColor("#00F0FF") else Color.parseColor("#1E3A5F")
+        val dimColor = if (active) Color.parseColor("#38BDF8") else Color.parseColor("#0F172A")
 
-        val pulse = if (isActive) (audioLevel * 14f + if (isSpeaking) 8f else 0f) else 0f
-        val cyan = if (isActive) Color.parseColor("#00F0FF") else Color.parseColor("#33556E")
-        val cyanSoft = if (isActive) Color.parseColor("#4400F0FF") else Color.parseColor("#2233556E")
+        // Fondo oscuro circular
+        fillPaint.color = Color.parseColor("#061325")
+        canvas.drawCircle(cx, cy, r * 0.96f, fillPaint)
 
-        // Anillo exterior fino
-        paintRing.color = cyanSoft
-        paintRing.strokeWidth = 3f
-        canvas.drawCircle(cx, cy, maxR + pulse * 0.3f, paintRing)
+        // Aro exterior fino
+        ringPaint.color = mainColor
+        ringPaint.alpha = if (active) 110 else 60
+        ringPaint.strokeWidth = 3f
+        canvas.drawCircle(cx, cy, r, ringPaint)
 
-        // Arcos exteriores giratorios
-        oval.set(cx - maxR * 0.96f, cy - maxR * 0.96f, cx + maxR * 0.96f, cy + maxR * 0.96f)
-        paintRing.color = cyan
-        paintRing.strokeWidth = 8f
-        canvas.drawArc(oval, angleOuter, 55f, false, paintRing)
-        canvas.drawArc(oval, angleOuter + 120f, 45f, false, paintRing)
-        canvas.drawArc(oval, angleOuter + 240f, 65f, false, paintRing)
+        // Arcos giratorios exteriores
+        ringPaint.alpha = 255
+        ringPaint.strokeWidth = 10f
+        rect.set(cx - r * 0.88f, cy - r * 0.88f, cx + r * 0.88f, cy + r * 0.88f)
+        canvas.drawArc(rect, angle1, 75f, false, ringPaint)
+        canvas.drawArc(rect, angle1 + 180f, 75f, false, ringPaint)
 
-        // Marcas radiales tipo radar
-        val rTick1 = maxR * 0.80f
-        val rTick2 = maxR * 0.86f
-        paintRing.strokeWidth = 2.5f
-        paintRing.color = if (isActive) Color.parseColor("#8800F0FF") else Color.parseColor("#4433556E")
-        for (i in 0 until 48) {
-            val rad = Math.toRadians((i * 7.5 + angleInner * 0.5))
-            val x1 = cx + (rTick1 * cos(rad)).toFloat()
-            val y1 = cy + (rTick1 * sin(rad)).toFloat()
-            val x2 = cx + (rTick2 * cos(rad)).toFloat()
-            val y2 = cy + (rTick2 * sin(rad)).toFloat()
-            canvas.drawLine(x1, y1, x2, y2, paintRing)
+        // Marcas radiales
+        ringPaint.strokeWidth = 3f
+        ringPaint.alpha = if (active) 170 else 70
+        for (i in 0 until 36) {
+            val rad = Math.toRadians((i * 10 + angle2 * 0.3).toDouble())
+            val inner = r * 0.72f
+            val outer = r * 0.80f
+            canvas.drawLine(
+                (cx + Math.cos(rad) * inner).toFloat(),
+                (cy + Math.sin(rad) * inner).toFloat(),
+                (cx + Math.cos(rad) * outer).toFloat(),
+                (cy + Math.sin(rad) * outer).toFloat(),
+                ringPaint
+            )
         }
 
-        // Anillo medio con giro inverso
-        val rMid = maxR * 0.70f + pulse * 0.25f
-        oval.set(cx - rMid, cy - rMid, cx + rMid, cy + rMid)
-        paintRing.strokeWidth = 6f
-        paintRing.color = if (isActive) Color.parseColor("#AA00D4FF") else Color.parseColor("#5533556E")
-        canvas.drawArc(oval, -angleInner, 95f, false, paintRing)
-        canvas.drawArc(oval, -angleInner + 180f, 95f, false, paintRing)
+        // Arcos interiores girando en sentido opuesto
+        ringPaint.color = dimColor
+        ringPaint.strokeWidth = 6f
+        ringPaint.alpha = 230
+        rect.set(cx - r * 0.62f, cy - r * 0.62f, cx + r * 0.62f, cy + r * 0.62f)
+        canvas.drawArc(rect, -angle2, 110f, false, ringPaint)
+        canvas.drawArc(rect, -angle2 + 165f, 80f, false, ringPaint)
 
-        // Resplandor interior
-        val rCore = maxR * 0.50f + pulse * 0.4f
-        paintCore.color = if (isActive) Color.parseColor("#081E33") else Color.parseColor("#040E1A")
-        canvas.drawCircle(cx, cy, rCore, paintCore)
+        // Núcleo central
+        fillPaint.color = Color.parseColor("#030A18")
+        canvas.drawCircle(cx, cy, r * 0.48f, fillPaint)
+        ringPaint.color = mainColor
+        ringPaint.strokeWidth = 8f
+        ringPaint.alpha = 255
+        canvas.drawCircle(cx, cy, r * 0.48f, ringPaint)
 
-        paintGlow.color = cyan
-        paintGlow.strokeWidth = 9f
-        canvas.drawCircle(cx, cy, rCore, paintGlow)
+        // Texto J.A.R.V.I.S.
+        textPaint.textSize = r * 0.21f
+        val textY = cy - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText("J.A.R.V.I.S.", cx, textY, textPaint)
 
-        // Texto central J.A.R.V.I.S.
-        paintText.color = if (isActive) Color.parseColor("#E0F7FF") else Color.parseColor("#64748B")
-        paintText.textSize = rCore * 0.30f
-        paintText.letterSpacing = 0.14f
-        val textY = cy - (paintText.descent() + paintText.ascent()) / 2f
-        canvas.drawText("J.A.R.V.I.S.", cx, textY, paintText)
-
-        // Animación continua
-        val speed = if (isActive) {
-            if (isSpeaking) 2.8f else 1.2f + audioLevel * 2.5f
-        } else {
-            0.25f
+        if (active) {
+            angle1 = (angle1 + 1.4f) % 360f
+            angle2 = (angle2 + 2.0f) % 360f
+            postInvalidateOnAnimation()
         }
-        angleOuter = (angleOuter + speed) % 360f
-        angleInner = (angleInner + speed * 1.4f) % 360f
-        postInvalidateOnAnimation()
     }
 }
 
-/**
- * Servicio en segundo plano con escucha continua, silenciado de bip, burbuja flotante y Groq AI.
- */
+// =============================================================================
+// SERVICIO EN SEGUNDO PLANO + BURBUJA FLOTANTE + VOZ + GROQ AI
+// =============================================================================
 class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
 
     companion object {
         const val CHANNEL_ID = "jarvis_voice_channel"
-        const val NOTIFICATION_ID = 777
+        const val NOTIFICATION_ID = 1001
+        const val ACTION_START = "com.example.jarvis.ACTION_START"
         const val ACTION_STOP = "com.example.jarvis.ACTION_STOP"
         const val ACTION_FORCE_LISTEN = "com.example.jarvis.ACTION_FORCE_LISTEN"
         const val ACTION_TOGGLE_BUBBLE = "com.example.jarvis.ACTION_TOGGLE_BUBBLE"
+        const val ACTION_SHOW_BUBBLE = "com.example.jarvis.ACTION_SHOW_BUBBLE"
+        const val ACTION_STATUS_UPDATE = "com.example.jarvis.ACTION_STATUS_UPDATE"
+        const val EXTRA_STATUS = "status"
+        const val EXTRA_RESPONSE = "response"
+        const val EXTRA_ACTIVE = "active"
+
         private const val GROQ_API_KEY = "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"
+        private const val PREF_MODEL_DEFAULT = "llama-3.1-8b-instant"
+
+        @Volatile
         var isRunning = false
     }
 
-    private val handler = Handler(Looper.getMainLooper())
-    private val executor = Executors.newSingleThreadExecutor()
-
+    private lateinit var mainHandler: Handler
     private lateinit var audioManager: AudioManager
-    private lateinit var tts: TextToSpeech
-    private var speechRecognizer: SpeechRecognizer? = null
+    private lateinit var windowManager: WindowManager
     private var wakeLock: PowerManager.WakeLock? = null
-    private var activeGroqModel: String = "llama-3.1-8b-instant"
-
-    private var isListening = false
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
     private var isSpeaking = false
-    private var esperaComandoSinWakeWord = false
+    private var isListening = false
+    private var listeningPaused = false
     private var debeReiniciar = true
-    private var originalNotificationVolume = -1
-    private var originalSystemVolume = -1
+    private var activeModel: String? = null
 
-    private var windowManager: WindowManager? = null
     private var bubbleView: View? = null
-    private var bubbleParams: WindowManager.LayoutParams? = null
+    private var bubbleCircle: TextView? = null
     private var bubbleVisible = false
 
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        mainHandler = Handler(Looper.getMainLooper())
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvis::VoiceWakeLock").apply {
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "JARVIS::VoiceWakeLock").apply {
             setReferenceCounted(false)
-            try { acquire() } catch (_: Exception) {}
+            acquire()
         }
 
         crearCanalNotificacion()
-        startForeground(NOTIFICATION_ID, construirNotificacion())
+        startForeground(NOTIFICATION_ID, construirNotificacion("Escucha activa • Di \"Jarvis\""))
 
         tts = TextToSpeech(this, this)
-        configurarReconocimientoVoz()
-        detectarModeloGroq()
         mostrarBurbujaFlotante()
-
-        MainActivity.onServiceStateCallback?.invoke(true)
+        detectarModeloGroqEnSegundoPlano()
+        notificarEstado("ESCUCHA ACTIVA EN SEGUNDO PLANO • DI \"JARVIS\"", null, true)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 debeReiniciar = false
-                detenerServicio()
+                isRunning = false
+                ocultarBurbujaFlotante()
+                detenerEscucha()
+                notificarEstado("EN ESPERA • TOCA EL REACTOR", "", false)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_FORCE_LISTEN -> {
-                esperaComandoSinWakeWord = true
-                tts.stop()
-                isSpeaking = false
+                listeningPaused = false
+                actualizarColorBurbuja()
                 reiniciarEscucha(150)
             }
             ACTION_TOGGLE_BUBBLE -> {
                 if (bubbleVisible) ocultarBurbujaFlotante() else mostrarBurbujaFlotante()
             }
+            ACTION_SHOW_BUBBLE -> {
+                mostrarBurbujaFlotante()
+            }
             else -> {
                 debeReiniciar = true
+                listeningPaused = false
                 if (!bubbleVisible) mostrarBurbujaFlotante()
-                reiniciarEscucha(400)
+                actualizarColorBurbuja()
+                reiniciarEscucha(300)
             }
         }
         return START_STICKY
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        isRunning = false
+        debeReiniciar = false
+        ocultarBurbujaFlotante()
+        detenerEscucha()
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
+    // -------------------------------------------------------------------------
+    // NOTIFICACIÓN EN SEGUNDO PLANO
+    // -------------------------------------------------------------------------
+    private fun crearCanalNotificacion() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "J.A.R.V.I.S. Servicio de Voz",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun construirNotificacion(texto: String): Notification {
+        val openIntent = Intent(this, MainActivity::class.java)
+        val pendingOpen = PendingIntent.getActivity(
+            this, 0, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("J.A.R.V.I.S. activo")
+            .setContentText(texto)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentIntent(pendingOpen)
+            .setOngoing(true)
+            .build()
+    }
+
+    // -------------------------------------------------------------------------
+    // BURBUJA FLOTANTE HOLOGRÁFICA
+    // -------------------------------------------------------------------------
+    private fun mostrarBurbujaFlotante() {
+        if (bubbleVisible) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            return
+        }
+
+        mainHandler.post {
+            try {
+                val size = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP, 56f, resources.displayMetrics
+                ).toInt()
+
+                val container = FrameLayout(this)
+                val tv = TextView(this).apply {
+                    text = "J"
+                    textSize = 22f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    layoutParams = FrameLayout.LayoutParams(size, size)
+                }
+                bubbleCircle = tv
+                container.addView(tv)
+                actualizarColorBurbuja()
+
+                val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WindowManager.LayoutParams.TYPE_PHONE
+                }
+
+                val params = WindowManager.LayoutParams(
+                    size,
+                    size,
+                    type,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = 30
+                    y = 260
+                }
+
+                var initialX = 0
+                var initialY = 0
+                var touchX = 0f
+                var touchY = 0f
+                var moved = false
+
+                container.setOnTouchListener { _, event ->
+                    when (event.action) {
+                        MotionEvent.ACTION_DOWN -> {
+                            initialX = params.x
+                            initialY = params.y
+                            touchX = event.rawX
+                            touchY = event.rawY
+                            moved = false
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = (event.rawX - touchX).toInt()
+                            val dy = (event.rawY - touchY).toInt()
+                            if (abs(dx) > 10 || abs(dy) > 10) moved = true
+                            params.x = initialX + dx
+                            params.y = initialY + dy
+                            try {
+                                windowManager.updateViewLayout(container, params)
+                            } catch (_: Exception) {
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            if (!moved) {
+                                // Toque corto: pausar o reanudar escucha
+                                listeningPaused = !listeningPaused
+                                actualizarColorBurbuja()
+                                if (listeningPaused) {
+                                    detenerEscucha()
+                                    notificarEstado("EN PAUSA • TOCA LA BURBUJA", null, true)
+                                } else {
+                                    notificarEstado("ESCUCHA ACTIVA • DI \"JARVIS\"", null, true)
+                                    reiniciarEscucha(200)
+                                }
+                            }
+                            true
+                        }
+                        else -> false
+                    }
+                }
+
+                container.setOnLongClickListener {
+                    ocultarBurbujaFlotante()
+                    Toast.makeText(
+                        this,
+                        "Burbuja oculta. Di 'Jarvis, muestra la burbuja' para recuperarla.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    true
+                }
+
+                windowManager.addView(container, params)
+                bubbleView = container
+                bubbleVisible = true
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun ocultarBurbujaFlotante() {
+        mainHandler.post {
+            try {
+                bubbleView?.let { windowManager.removeView(it) }
+            } catch (_: Exception) {
+            }
+            bubbleView = null
+            bubbleCircle = null
+            bubbleVisible = false
+        }
+    }
+
+    private fun actualizarColorBurbuja() {
+        mainHandler.post {
+            val tv = bubbleCircle ?: return@post
+            val bg = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#CC040D1E"))
+                setStroke(
+                    6,
+                    if (listeningPaused) Color.parseColor("#64748B") else Color.parseColor("#00F0FF")
+                )
+            }
+            tv.background = bg
+            tv.setTextColor(
+                if (listeningPaused) Color.parseColor("#94A3B8") else Color.WHITE
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // TEXT-TO-SPEECH (VOZ)
+    // -------------------------------------------------------------------------
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            tts.language = Locale("es", "ES")
-            tts.setPitch(0.9f)
-            tts.setSpeechRate(1.05f)
-            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            val es = Locale("es", "ES")
+            tts?.language = es
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     isSpeaking = true
-                    MainActivity.onSpeakingCallback?.invoke(true)
                 }
 
                 override fun onDone(utteranceId: String?) {
                     isSpeaking = false
-                    MainActivity.onSpeakingCallback?.invoke(false)
-                    if (debeReiniciar) reiniciarEscucha(250)
+                    if (debeReiniciar && !listeningPaused) {
+                        reiniciarEscucha(350)
+                    }
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     isSpeaking = false
-                    MainActivity.onSpeakingCallback?.invoke(false)
-                    if (debeReiniciar) reiniciarEscucha(350)
+                    if (debeReiniciar && !listeningPaused) {
+                        reiniciarEscucha(500)
+                    }
                 }
             })
+            ttsReady = true
             hablar("Todos los sistemas en línea, señor.")
         }
     }
 
-    private fun silenciarBipMicrofono() {
-        try {
-            if (originalNotificationVolume == -1) {
-                originalNotificationVolume = audioManager.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
-            }
-            if (originalSystemVolume == -1) {
-                originalSystemVolume = audioManager.getStreamVolume(AudioManager.STREAM_SYSTEM)
-            }
-            audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0)
-            audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0)
-        } catch (_: Exception) {}
+    private fun hablar(texto: String) {
+        notificarEstado("RESPONDIENDO...", texto, true)
+        if (!ttsReady) {
+            isSpeaking = false
+            return
+        }
+        isSpeaking = true
+        detenerEscucha()
+        val id = "jarvis_${System.currentTimeMillis()}"
+        tts?.speak(texto, TextToSpeech.QUEUE_FLUSH, null, id)
     }
 
-    private fun restaurarSonidosSistema() {
-        try {
-            if (originalNotificationVolume >= 0) {
-                audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, originalNotificationVolume, 0)
-                originalNotificationVolume = -1
-            }
-            if (originalSystemVolume >= 0) {
-                audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, originalSystemVolume, 0)
-                originalSystemVolume = -1
-            }
-        } catch (_: Exception) {}
-    }
+    // -------------------------------------------------------------------------
+    // ESCUCHA CONTINUA BLINDADA
+    // -------------------------------------------------------------------------
+    private fun iniciarEscucha() {
+        if (!debeReiniciar || listeningPaused || isSpeaking || isListening) return
 
-    private fun configurarReconocimientoVoz() {
-        handler.post {
+        mainHandler.post {
             try {
-                speechRecognizer?.destroy()
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                    setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) {
-                            isListening = true
-                            MainActivity.onEstadoCallback?.invoke("ESCUCHA ACTIVA • DI \"JARVIS\"")
-                        }
-
-                        override fun onBeginningOfSpeech() {}
-
-                        override fun onRmsChanged(rmsdB: Float) {
-                            MainActivity.onAudioLevelCallback?.invoke(rmsdB)
-                        }
-
-                        override fun onBufferReceived(buffer: ByteArray?) {}
-
-                        override fun onEndOfSpeech() {
-                            isListening = false
-                        }
-
-                        override fun onError(error: Int) {
-                            isListening = false
-                            MainActivity.onAudioLevelCallback?.invoke(0f)
-                            if (debeReiniciar && !isSpeaking) {
-                                // Si hay error de audio o ocupado por otra app, recreamos el reconocedor
-                                if (error == SpeechRecognizer.ERROR_AUDIO || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-                                    configurarReconocimientoVoz()
-                                }
-                                reiniciarEscucha(600)
-                            }
-                        }
-
-                        override fun onResults(results: Bundle?) {
-                            isListening = false
-                            MainActivity.onAudioLevelCallback?.invoke(0f)
-                            val textos = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            val frase = textos?.firstOrNull()?.trim().orEmpty()
-                            if (frase.isNotEmpty()) {
-                                procesarFraseEscuchada(frase)
-                            } else if (debeReiniciar && !isSpeaking) {
-                                reiniciarEscucha(300)
-                            }
-                        }
-
-                        override fun onPartialResults(partialResults: Bundle?) {}
-                        override fun onEvent(eventType: Int, params: Bundle?) {}
-                    })
+                if (speechRecognizer == null) {
+                    if (!SpeechRecognizer.isRecognitionAvailable(this)) return@post
+                    speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+                        setRecognitionListener(createRecognitionListener())
+                    }
                 }
-            } catch (_: Exception) {}
+
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(
+                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                    )
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-ES")
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                }
+
+                // Silenciar brevemente el bip del micrófono
+                try {
+                    audioManager.adjustStreamVolume(
+                        AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0
+                    )
+                } catch (_: Exception) {
+                }
+
+                isListening = true
+                speechRecognizer?.startListening(intent)
+                notificarEstado("ESCUCHA ACTIVA EN SEGUNDO PLANO • DI \"JARVIS\"", null, true)
+            } catch (_: Exception) {
+                isListening = false
+                destruirYReintentar(900)
+            }
+        }
+    }
+
+    private fun detenerEscucha() {
+        isListening = false
+        mainHandler.post {
+            try {
+                speechRecognizer?.stopListening()
+                speechRecognizer?.cancel()
+            } catch (_: Exception) {
+            }
         }
     }
 
     private fun reiniciarEscucha(delayMs: Long) {
-        handler.removeCallbacksAndMessages(null)
-        handler.postDelayed({
-            if (!debeReiniciar || isSpeaking) return@postDelayed
+        mainHandler.removeCallbacksAndMessages("restart_token")
+        if (!debeReiniciar || listeningPaused) return
+        mainHandler.postAtTime({
+            isListening = false
+            iniciarEscucha()
+        }, "restart_token", android.os.SystemClock.uptimeMillis() + delayMs)
+    }
+
+    private fun destruirYReintentar(delayMs: Long) {
+        isListening = false
+        mainHandler.post {
             try {
-                silenciarBipMicrofono()
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-ES")
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                }
-                speechRecognizer?.startListening(intent)
+                speechRecognizer?.destroy()
             } catch (_: Exception) {
-                configurarReconocimientoVoz()
-                reiniciarEscucha(900)
             }
-        }, delayMs)
+            speechRecognizer = null
+        }
+        reiniciarEscucha(delayMs)
     }
 
-    private fun procesarFraseEscuchada(frase: String) {
-        val lower = frase.lowercase(Locale.getDefault())
-        if (esperaComandoSinWakeWord) {
-            esperaComandoSinWakeWord = false
-            ejecutarComando(lower, frase)
-            return
-        }
-        if (lower.contains("jarvis") || lower.contains("yarvis") || lower.contains("llarvis")) {
-            val limpio = lower
-                .replace("oye jarvis", "")
-                .replace("jarvis", "")
-                .replace("yarvis", "")
-                .replace("llarvis", "")
-                .trim()
-            if (limpio.isEmpty()) {
-                esperaComandoSinWakeWord = true
-                hablar("A su orden, señor.")
-            } else {
-                ejecutarComando(limpio, limpio)
-            }
-        } else {
-            if (debeReiniciar && !isSpeaking) reiniciarEscucha(250)
-        }
-    }
-
-    private fun ejecutarComando(cmd: String, original: String) {
-        // Control multimedia
-        if (cmd.contains("pausa") || cmd.contains("detén la música") || cmd.contains("deten la musica") || cmd.contains("reanuda") || cmd.contains("pon play")) {
-            enviarTeclaMultimedia(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-            hablar("Control de música ejecutado, señor.")
-            return
-        }
-        if (cmd.contains("siguiente canción") || cmd.contains("siguiente cancion") || cmd.contains("cambia de canción") || cmd.contains("cambia de musica") || cmd.contains("cambia de música") || cmd.contains("pasa la canción")) {
-            enviarTeclaMultimedia(KeyEvent.KEYCODE_MEDIA_NEXT)
-            hablar("Siguiente canción, señor.")
-            return
-        }
-        if (cmd.contains("canción anterior") || cmd.contains("cancion anterior") || cmd.contains("retrocede la canción")) {
-            enviarTeclaMultimedia(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-            hablar("Canción anterior, señor.")
-            return
-        }
-
-        // Buscar o poner música en Spotify / YouTube
-        if ((cmd.contains("spotify") || cmd.contains("youtube")) &&
-            (cmd.contains("busca") || cmd.contains("pon") || cmd.contains("reproduce") || cmd.contains("música") || cmd.contains("musica") || cmd.contains("canción") || cmd.contains("cancion"))
-        ) {
-            val consulta = cmd
-                .replace("busca", "")
-                .replace("reproduce", "")
-                .replace("pon", "")
-                .replace("en spotify", "")
-                .replace("en youtube", "")
-                .replace("spotify", "")
-                .replace("youtube", "")
-                .replace("la canción", "")
-                .replace("la cancion", "")
-                .replace("música de", "")
-                .replace("musica de", "")
-                .trim()
-            if (consulta.isNotBlank()) {
-                if (cmd.contains("spotify")) {
-                    buscarEnSpotify(consulta)
-                } else {
-                    buscarEnYouTube(consulta)
+    private fun createRecognitionListener() = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {
+            // Restaurar notificaciones después del arranque del micrófono
+            mainHandler.postDelayed({
+                try {
+                    audioManager.adjustStreamVolume(
+                        AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0
+                    )
+                } catch (_: Exception) {
                 }
-                return
+            }, 200)
+        }
+
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {
+            isListening = false
+        }
+
+        override fun onError(error: Int) {
+            isListening = false
+            val delay = when (error) {
+                SpeechRecognizer.ERROR_AUDIO,
+                SpeechRecognizer.ERROR_CLIENT,
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 900L
+                SpeechRecognizer.ERROR_NO_MATCH,
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 250L
+                else -> 600L
+            }
+            if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                error == SpeechRecognizer.ERROR_CLIENT
+            ) {
+                destruirYReintentar(delay)
+            } else {
+                reiniciarEscucha(delay)
             }
         }
 
-        // Ocultar o mostrar burbuja flotante
-        if (cmd.contains("oculta la burbuja") || cmd.contains("esconde la burbuja") || cmd.contains("quita la burbuja")) {
+        override fun onResults(results: Bundle?) {
+            isListening = false
+            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            val text = matches?.firstOrNull()?.trim().orEmpty()
+            if (text.isNotEmpty()) {
+                procesarVoz(text)
+            } else {
+                reiniciarEscucha(250)
+            }
+        }
+
+        override fun onPartialResults(partialResults: Bundle?) {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+    }
+
+    // -------------------------------------------------------------------------
+    // PROCESADOR DE COMANDOS + ACCESIBILIDAD + MÚSICA + CÁMARAS + WHATSAPP
+    // -------------------------------------------------------------------------
+    private fun procesarVoz(textoOriginal: String) {
+        val lower = textoOriginal.lowercase(Locale.ROOT)
+        // Acepta órdenes si dice "jarvis"
+        if (!lower.contains("jarvis")) {
+            reiniciarEscucha(200)
+            return
+        }
+
+        val cmd = lower.replace("jarvis", "").trim()
+        if (cmd.isEmpty()) {
+            hablar("¿En qué puedo ayudarle, señor?")
+            return
+        }
+
+        // Burbuja flotante
+        if (cmd.contains("oculta la burbuja") || cmd.contains("esconde la burbuja")) {
             ocultarBurbujaFlotante()
             hablar("Burbuja ocultada, señor.")
             return
         }
-        if (cmd.contains("muestra la burbuja") || cmd.contains("saca la burbuja") || cmd.contains("activa la burbuja")) {
+        if (cmd.contains("muestra la burbuja") || cmd.contains("saca la burbuja")) {
             mostrarBurbujaFlotante()
-            hablar("Burbuja activada, señor.")
+            hablar("Burbuja visible nuevamente, señor.")
             return
         }
 
-        // Gestos de accesibilidad
-        if (cmd.contains("desliza") || cmd.contains("desplaza") || cmd.contains("baja la pantalla") || cmd.contains("sube la pantalla")) {
-            val acc = JarvisAccessibilityService.instance
-            if (acc == null) {
+        // Accesibilidad y gestos
+        if (cmd.contains("activa accesibilidad") || cmd.contains("permiso de accesibilidad")) {
+            abrirAjustesAccesibilidad()
+            hablar("Abriendo los ajustes de accesibilidad, señor. Active el interruptor de J.A.R.V.I.S.")
+            return
+        }
+
+        if (cmd.contains("desliza") || cmd.contains("desplaza") || cmd.contains("baja") || cmd.contains("sube")) {
+            val svc = JarvisAccessibilityService.instance
+            if (svc == null) {
                 abrirAjustesAccesibilidad()
-                hablar("Por favor active el interruptor de Jarvis en Accesibilidad una sola vez, señor.")
+                hablar("Por favor active una sola vez el permiso de accesibilidad de J.A.R.V.I.S., señor.")
                 return
             }
             when {
-                cmd.contains("izquierda") -> { acc.swipeLeft(); hablar("Deslizando a la izquierda, señor.") }
-                cmd.contains("derecha") -> { acc.swipeRight(); hablar("Deslizando a la derecha, señor.") }
-                cmd.contains("arriba") || cmd.contains("sube") -> { acc.swipeUp(); hablar("Deslizando hacia arriba, señor.") }
-                else -> { acc.swipeDown(); hablar("Deslizando hacia abajo, señor.") }
+                cmd.contains("izquierda") -> svc.deslizar("izquierda")
+                cmd.contains("derecha") -> svc.deslizar("derecha")
+                cmd.contains("arriba") || cmd.contains("sube") -> svc.deslizar("arriba")
+                else -> svc.deslizar("abajo")
             }
+            hablar("Hecho, señor.")
             return
         }
 
-        if (cmd.contains("pantalla principal") || cmd.contains("inicio") || cmd.contains("home")) {
-            val acc = JarvisAccessibilityService.instance
-            if (acc != null) {
-                acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-                hablar("Pantalla principal, señor.")
-            } else {
-                startActivity(Intent(Intent.ACTION_MAIN).apply {
-                    addCategory(Intent.CATEGORY_HOME)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                })
-                hablar("Pantalla principal, señor.")
-            }
-            return
-        }
-
-        if (cmd.contains("aplicaciones en uso") || cmd.contains("recientes") || cmd.contains("apps abiertas")) {
-            val acc = JarvisAccessibilityService.instance
-            if (acc != null) {
-                acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
-                hablar("Mostrando aplicaciones en uso, señor.")
+        if (cmd.contains("pantalla principal") || cmd.contains("inicio")) {
+            val svc = JarvisAccessibilityService.instance
+            if (svc != null) {
+                svc.accionGlobal(AccessibilityService.GLOBAL_ACTION_HOME)
+                hablar("Mostrando la pantalla principal, señor.")
             } else {
                 abrirAjustesAccesibilidad()
-                hablar("Active Accesibilidad para mostrar las apps recientes, señor.")
+                hablar("Active el permiso de accesibilidad para ir al inicio, señor.")
+            }
+            return
+        }
+
+        if (cmd.contains("apps en uso") || cmd.contains("recientes") || cmd.contains("aplicaciones abiertas")) {
+            val svc = JarvisAccessibilityService.instance
+            if (svc != null) {
+                svc.accionGlobal(AccessibilityService.GLOBAL_ACTION_RECENTS)
+                hablar("Mostrando aplicaciones recientes, señor.")
+            } else {
+                abrirAjustesAccesibilidad()
+                hablar("Active el permiso de accesibilidad para ver aplicaciones recientes, señor.")
             }
             return
         }
 
         if (cmd.contains("regresa") || cmd.contains("atrás") || cmd.contains("atras") || cmd.contains("volver")) {
-            val acc = JarvisAccessibilityService.instance
-            if (acc != null) {
-                acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                hablar("Volviendo atrás, señor.")
+            val svc = JarvisAccessibilityService.instance
+            if (svc != null) {
+                svc.accionGlobal(AccessibilityService.GLOBAL_ACTION_BACK)
+                hablar("Regresando, señor.")
             } else {
                 abrirAjustesAccesibilidad()
-                hablar("Active Accesibilidad para usar el botón atrás, señor.")
+                hablar("Active el permiso de accesibilidad para retroceder, señor.")
             }
             return
         }
 
         if (cmd.contains("notificaciones")) {
-            val acc = JarvisAccessibilityService.instance
-            if (acc != null) {
-                acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+            val svc = JarvisAccessibilityService.instance
+            if (svc != null) {
+                svc.accionGlobal(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
                 hablar("Mostrando notificaciones, señor.")
             } else {
                 abrirAjustesAccesibilidad()
-                hablar("Active Accesibilidad para abrir notificaciones, señor.")
+                hablar("Active accesibilidad para abrir notificaciones, señor.")
             }
             return
         }
 
-        // Control de volumen
-        if (cmd.contains("volumen")) {
-            if (cmd.contains("sub") || cmd.contains("aument") || cmd.contains("más") || cmd.contains("mas")) {
-                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
-                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
-                hablar("Volumen aumentado, señor.")
-                return
-            }
-            if (cmd.contains("baj") || cmd.contains("reduc") || cmd.contains("menos")) {
-                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
-                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
-                hablar("Volumen reducido, señor.")
-                return
-            }
+        // Control multimedia
+        if (cmd.contains("pausa") || cmd.contains("detén la música") || cmd.contains("deten la musica")) {
+            enviarTeclaMultimedia(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            hablar("Música en pausa, señor.")
+            return
         }
-
-        // Control de brillo de pantalla
-        if (cmd.contains("brillo")) {
-            ajustarBrillo(cmd)
+        if (cmd.contains("reanuda") || cmd.contains("continúa la música") || cmd.contains("continua la musica")) {
+            enviarTeclaMultimedia(KeyEvent.KEYCODE_MEDIA_PLAY)
+            hablar("Reanudando reproducción, señor.")
+            return
+        }
+        if (cmd.contains("siguiente canción") || cmd.contains("siguiente cancion") || cmd.contains("cambia de canción") || cmd.contains("cambia de cancion")) {
+            enviarTeclaMultimedia(KeyEvent.KEYCODE_MEDIA_NEXT)
+            hablar("Siguiente pista, señor.")
+            return
+        }
+        if (cmd.contains("canción anterior") || cmd.contains("cancion anterior")) {
+            enviarTeclaMultimedia(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            hablar("Pista anterior, señor.")
             return
         }
 
-        // Linterna
-        if (cmd.contains("linterna") || cmd.contains("flash")) {
-            toggleLinterna(!cmd.contains("apaga"))
+        // Buscar música en Spotify o YouTube
+        if (cmd.contains("spotify")) {
+            val query = cmd
+                .replace("pon", "")
+                .replace("reproduce", "")
+                .replace("busca", "")
+                .replace("en spotify", "")
+                .replace("spotify", "")
+                .trim()
+            buscarEnSpotify(query)
+            hablar(if (query.isNotEmpty()) "Buscando $query en Spotify, señor." else "Abriendo Spotify, señor.")
             return
         }
-
-        // Cámaras trasera y frontal
-        if (cmd.contains("selfie") || cmd.contains("frontal") || cmd.contains("cámara delantera")) {
-            abrirCamara(frontal = true)
-            return
-        }
-        if (cmd.contains("foto") || cmd.contains("cámara") || cmd.contains("camara")) {
-            abrirCamara(frontal = false)
+        if (cmd.contains("youtube")) {
+            val query = cmd
+                .replace("pon", "")
+                .replace("reproduce", "")
+                .replace("busca", "")
+                .replace("en youtube", "")
+                .replace("youtube", "")
+                .trim()
+            buscarEnYouTube(query)
+            hablar(if (query.isNotEmpty()) "Buscando $query en YouTube, señor." else "Abriendo YouTube, señor.")
             return
         }
 
         // Alarmas y temporizadores
         if (cmd.contains("alarma")) {
-            crearAlarma(cmd)
+            configurarAlarma(cmd)
             return
         }
-        if (cmd.contains("temporizador") || cmd.contains("timer")) {
-            crearTemporizador(cmd)
+        if (cmd.contains("temporizador")) {
+            configurarTemporizador(cmd)
             return
         }
 
-        // Calendario
-        if (cmd.contains("calendario") || cmd.contains("evento")) {
-            abrirCalendario()
+        // Cámaras trasera y frontal (selfie)
+        if (cmd.contains("selfie") || (cmd.contains("foto") && cmd.contains("frontal"))) {
+            abrirCamara(frontal = true)
+            hablar("Abriendo la cámara frontal para su selfie, señor.")
+            return
+        }
+        if (cmd.contains("foto") || cmd.contains("cámara") || cmd.contains("camara")) {
+            abrirCamara(frontal = false)
+            hablar("Abriendo la cámara trasera, señor.")
             return
         }
 
         // WhatsApp
-        if (cmd.contains("whatsapp") || cmd.contains("mensaje")) {
-            enviarWhatsApp(cmd)
+        if (cmd.contains("whatsapp")) {
+            val msg = cmd.substringAfter("diga", "").trim()
+            abrirWhatsApp(msg)
+            hablar(if (msg.isNotEmpty()) "Preparando mensaje en WhatsApp, señor." else "Abriendo WhatsApp, señor.")
             return
         }
 
-        // Batería
+        // Batería y hora
         if (cmd.contains("batería") || cmd.contains("bateria")) {
             val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
             val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-            hablar("Tiene un $pct por ciento de batería, señor.")
+            hablar("La batería está al $pct por ciento, señor.")
+            return
+        }
+        if (cmd.contains("qué hora") || cmd.contains("que hora") || cmd.contains("la hora")) {
+            val hora = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+            hablar("Son las $hora, señor.")
             return
         }
 
-        // Abrir cualquier app instalada por nombre
-        if (cmd.startsWith("abre ") || cmd.startsWith("abrir ")) {
-            val appName = cmd.replaceFirst("abre ", "").replaceFirst("abrir ", "").trim()
-            if (abrirAplicacionPorNombre(appName)) return
-        }
+        // Cualquier otra pregunta -> Groq AI
+        consultarGroq(cmd)
+    }
 
-        // Si no coincide con ningún comando local, consultar a Groq AI
-        consultarGroq(original)
+    private fun abrirAjustesAccesibilidad() {
+        try {
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+        }
     }
 
     private fun enviarTeclaMultimedia(keyCode: Int) {
         try {
             audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
             audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
-    private fun buscarEnSpotify(consulta: String) {
+    private fun buscarEnSpotify(query: String) {
         try {
-            val encoded = Uri.encode(consulta)
-            val spotifyIntent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:$encoded")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (spotifyIntent.resolveActivity(packageManager) != null) {
-                startActivity(spotifyIntent)
+            val intent = if (query.isNotEmpty()) {
+                Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                    putExtra(SearchManager.QUERY, query)
+                    setPackage("com.spotify.music")
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
             } else {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/search/$encoded")).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                })
+                packageManager.getLaunchIntentForPackage("com.spotify.music")
+                    ?.apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK }
+                    ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com")).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
             }
-            hablar("Buscando $consulta en Spotify, señor.")
+            startActivity(intent)
         } catch (_: Exception) {
-            hablar("No pude buscar en Spotify, señor.")
+            try {
+                val web = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://open.spotify.com/search/${URLEncoder.encode(query, "UTF-8")}")
+                ).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK }
+                startActivity(web)
+            } catch (_: Exception) {
+            }
         }
     }
 
-    private fun buscarEnYouTube(consulta: String) {
+    private fun buscarEnYouTube(query: String) {
         try {
-            val encoded = Uri.encode(consulta)
-            val ytIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val url = if (query.isNotEmpty()) {
+                "https://www.youtube.com/results?search_query=${URLEncoder.encode(query, "UTF-8")}"
+            } else {
+                "https://www.youtube.com"
             }
-            startActivity(ytIntent)
-            hablar("Buscando $consulta en YouTube, señor.")
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            startActivity(intent)
         } catch (_: Exception) {
-            hablar("No pude buscar en YouTube, señor.")
         }
     }
 
-    private fun ajustarBrillo(cmd: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(this)) {
-            startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
-                data = Uri.parse("package:$packageName")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
-            hablar("Por favor concede el permiso de modificar ajustes para el brillo, señor.")
-            return
-        }
-        try {
-            val actual = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
-            val nuevo = when {
-                cmd.contains("máximo") || cmd.contains("maximo") -> 255
-                cmd.contains("mínimo") || cmd.contains("minimo") -> 15
-                cmd.contains("sub") || cmd.contains("aument") || cmd.contains("más") || cmd.contains("mas") -> (actual + 55).coerceAtMost(255)
-                else -> (actual - 55).coerceAtLeast(15)
+    private fun configurarAlarma(cmd: String) {
+        val m = Pattern.compile("(\\d{1,2})(?::(\\d{2}))?").matcher(cmd)
+        if (m.find()) {
+            val hora = m.group(1)?.toIntOrNull()?.coerceIn(0, 23) ?: 7
+            val min = m.group(2)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+            try {
+                val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                    putExtra(AlarmClock.EXTRA_HOUR, hora)
+                    putExtra(AlarmClock.EXTRA_MINUTES, min)
+                    putExtra(AlarmClock.EXTRA_MESSAGE, "Alarma de J.A.R.V.I.S.")
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                startActivity(intent)
+                hablar("Alarma programada para las $hora y $min, señor.")
+            } catch (_: Exception) {
+                hablar("No pude abrir el reloj para crear la alarma, señor.")
             }
-            Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, nuevo)
-            hablar("Brillo ajustado, señor.")
-        } catch (_: Exception) {
-            hablar("No pude cambiar el brillo, señor.")
+        } else {
+            hablar("¿A qué hora desea la alarma, señor?")
         }
     }
 
-    private fun toggleLinterna(encender: Boolean) {
+    private fun configurarTemporizador(cmd: String) {
+        val m = Pattern.compile("(\\d+)").matcher(cmd)
+        val valor = if (m.find()) m.group(1)?.toIntOrNull() ?: 5 else 5
+        val segundos = if (cmd.contains("segundo")) valor else valor * 60
         try {
-            val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            val id = cm.cameraIdList.firstOrNull() ?: return
-            cm.setTorchMode(id, encender)
-            hablar(if (encender) "Linterna encendida, señor." else "Linterna apagada, señor.")
+            val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                putExtra(AlarmClock.EXTRA_LENGTH, segundos)
+                putExtra(AlarmClock.EXTRA_MESSAGE, "Temporizador J.A.R.V.I.S.")
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            startActivity(intent)
+            hablar("Temporizador iniciado, señor.")
         } catch (_: Exception) {
-            hablar("No pude controlar la linterna, señor.")
+            hablar("No pude iniciar el temporizador, señor.")
         }
     }
 
     private fun abrirCamara(frontal: Boolean) {
         try {
-            val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 if (frontal) {
                     putExtra("android.intent.extras.CAMERA_FACING", 1)
                     putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
@@ -928,363 +1133,143 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
                 }
             }
             startActivity(intent)
-            hablar(if (frontal) "Abriendo cámara frontal, señor." else "Abriendo cámara trasera, señor.")
         } catch (_: Exception) {
-            hablar("No pude abrir la cámara, señor.")
         }
     }
 
-    private fun crearAlarma(cmd: String) {
-        val nums = Regex("\\d+").findAll(cmd).map { it.value.toInt() }.toList()
-        val hora = nums.getOrNull(0)?.coerceIn(0, 23) ?: 7
-        val minuto = nums.getOrNull(1)?.coerceIn(0, 59) ?: 0
+    private fun abrirWhatsApp(mensaje: String) {
         try {
-            val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-                putExtra(AlarmClock.EXTRA_HOUR, hora)
-                putExtra(AlarmClock.EXTRA_MINUTES, minuto)
-                putExtra(AlarmClock.EXTRA_MESSAGE, "Alarma de J.A.R.V.I.S.")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
-            hablar("Configurando alarma a las $hora con $minuto, señor.")
-        } catch (_: Exception) {
-            hablar("No pude configurar la alarma, señor.")
-        }
-    }
-
-    private fun crearTemporizador(cmd: String) {
-        val num = Regex("\\d+").find(cmd)?.value?.toIntOrNull() ?: 1
-        val segundos = if (cmd.contains("segundo")) num else num * 60
-        try {
-            val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
-                putExtra(AlarmClock.EXTRA_LENGTH, segundos)
-                putExtra(AlarmClock.EXTRA_MESSAGE, "Temporizador de J.A.R.V.I.S.")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
-            hablar("Temporizador iniciado, señor.")
-        } catch (_: Exception) {
-            hablar("No pude iniciar el temporizador, señor.")
-        }
-    }
-
-    private fun abrirCalendario() {
-        try {
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                data = CalendarContract.CONTENT_URI.buildUpon().appendPath("time").build()
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
-            hablar("Abriendo su calendario, señor.")
-        } catch (_: Exception) {
-            hablar("No pude abrir el calendario, señor.")
-        }
-    }
-
-    private fun enviarWhatsApp(cmd: String) {
-        val idx = cmd.indexOf("que diga ")
-        val texto = if (idx >= 0) cmd.substring(idx + 9).trim() else ""
-        try {
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                setPackage("com.whatsapp")
-                putExtra(Intent.EXTRA_TEXT, texto)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
-            hablar("Abriendo WhatsApp, señor.")
-        } catch (_: Exception) {
-            abrirAplicacionPorNombre("whatsapp")
-        }
-    }
-
-    private fun abrirAjustesAccesibilidad() {
-        try {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
-        } catch (_: Exception) {}
-    }
-
-    private fun abrirAplicacionPorNombre(nombre: String): Boolean {
-        return try {
-            val pm = packageManager
-            val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-            val match = apps.firstOrNull { app ->
-                val label = pm.getApplicationLabel(app).toString().lowercase(Locale.getDefault())
-                label.contains(nombre)
-            }
-            if (match != null) {
-                val launch = pm.getLaunchIntentForPackage(match.packageName)
-                if (launch != null) {
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    startActivity(launch)
-                    hablar("Abriendo ${pm.getApplicationLabel(match)}, señor.")
-                    return true
+            val intent = if (mensaje.isNotEmpty()) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    setPackage("com.whatsapp")
+                    putExtra(Intent.EXTRA_TEXT, mensaje)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 }
+            } else {
+                packageManager.getLaunchIntentForPackage("com.whatsapp")
+                    ?.apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK }
+                    ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/")).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
             }
-            false
+            startActivity(intent)
         } catch (_: Exception) {
-            false
         }
     }
 
-    private fun detectarModeloGroq() {
-        executor.execute {
+    // -------------------------------------------------------------------------
+    // GROQ AI CON REINTENTOS SILENCIOSOS (SIN MENSAJES ROJOS DE RED)
+    // -------------------------------------------------------------------------
+    private fun detectarModeloGroqEnSegundoPlano() {
+        Thread {
             try {
-                val conn = (URL("https://api.groq.com/openai/v1/models").openConnection() as HttpURLConnection).apply {
+                val url = URL("https://api.groq.com/openai/v1/models")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     setRequestProperty("Authorization", "Bearer $GROQ_API_KEY")
-                    connectTimeout = 8000
-                    readTimeout = 8000
+                    connectTimeout = 6000
+                    readTimeout = 6000
                 }
                 if (conn.responseCode == 200) {
-                    val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                    val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
-                    val preferidos = listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "gemma2-9b-it")
-                    val ids = mutableListOf<String>()
-                    for (i in 0 until arr.length()) {
-                        ids.add(arr.getJSONObject(i).optString("id"))
+                    val body = BufferedReader(InputStreamReader(conn.inputStream)).readText()
+                    val data = JSONObject(body).optJSONArray("data")
+                    if (data != null && data.length() > 0) {
+                        activeModel = PREF_MODEL_DEFAULT
                     }
-                    activeGroqModel = preferidos.firstOrNull { it in ids }
-                        ?: ids.firstOrNull { !it.contains("whisper") && !it.contains("guard") }
-                        ?: activeGroqModel
                 }
-                MainActivity.onErrorCallback?.invoke("")
+                conn.disconnect()
             } catch (_: Exception) {
-                // Reintento silencioso si hay microcorte de internet
+                // Reintento silencioso si aún no había red al arrancar
+                activeModel = PREF_MODEL_DEFAULT
             }
-        }
+        }.start()
     }
 
     private fun consultarGroq(pregunta: String) {
-        executor.execute {
-            try {
-                val url = URL("https://api.groq.com/openai/v1/chat/completions")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    setRequestProperty("Authorization", "Bearer $GROQ_API_KEY")
-                    setRequestProperty("Content-Type", "application/json")
-                    doOutput = true
-                    connectTimeout = 10000
-                    readTimeout = 12000
-                }
-                val payload = JSONObject().apply {
-                    put("model", activeGroqModel)
-                    put("max_tokens", 140)
-                    put("temperature", 0.6)
-                    put("messages", JSONArray().apply {
+        notificarEstado("CONSULTANDO A GROQ AI...", null, true)
+        Thread {
+            var respuesta = ""
+            var intentos = 0
+            while (intentos < 2 && respuesta.isEmpty()) {
+                intentos++
+                try {
+                    val url = URL("https://api.groq.com/openai/v1/chat/completions")
+                    val conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        setRequestProperty("Authorization", "Bearer $GROQ_API_KEY")
+                        setRequestProperty("Content-Type", "application/json")
+                        connectTimeout = 10000
+                        readTimeout = 12000
+                        doOutput = true
+                    }
+
+                    val messages = JSONArray().apply {
                         put(JSONObject().apply {
                             put("role", "system")
-                            put("content", "Eres J.A.R.V.I.S., responde siempre en español, breve y elegante (máximo 2 oraciones cortas), tratando al usuario de señor.")
+                            put(
+                                "content",
+                                "Eres J.A.R.V.I.S., asistente de voz en Android. Responde en español, de forma breve (máximo 2 oraciones cortas para voz), educada y trata al usuario de 'señor'."
+                            )
                         })
                         put(JSONObject().apply {
                             put("role", "user")
                             put("content", pregunta)
                         })
-                    })
-                }
-                OutputStreamWriter(conn.outputStream).use { it.write(payload.toString()) }
-                val code = conn.responseCode
-                if (code in 200..299) {
-                    val res = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                    val msg = JSONObject(res)
-                        .getJSONArray("choices")
-                        .getJSONObject(0)
-                        .getJSONObject("message")
-                        .getString("content")
-                        .trim()
-                    MainActivity.onErrorCallback?.invoke("")
-                    hablar(msg)
-                } else {
-                    hablar("Mis disculpas, señor. No pude procesar esa consulta en este momento.")
-                }
-            } catch (_: Exception) {
-                hablar("Sin conexión en este momento, señor.")
-            }
-        }
-    }
+                    }
 
-    private fun hablar(texto: String) {
-        handler.post {
-            try {
-                restaurarSonidosSistema()
-                tts.speak(texto, TextToSpeech.QUEUE_FLUSH, null, "jarvis_${System.currentTimeMillis()}")
-            } catch (_: Exception) {
-                isSpeaking = false
-                if (debeReiniciar) reiniciarEscucha(300)
-            }
-        }
-    }
+                    val payload = JSONObject().apply {
+                        put("model", activeModel ?: PREF_MODEL_DEFAULT)
+                        put("messages", messages)
+                        put("temperature", 0.6)
+                        put("max_tokens", 140)
+                    }
 
-    private fun mostrarBurbujaFlotante() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) return
-        if (bubbleVisible && bubbleView != null) return
+                    OutputStreamWriter(conn.outputStream).use { it.write(payload.toString()) }
 
-        handler.post {
-            try {
-                windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                val sizePx = (58 * resources.displayMetrics.density).toInt()
-                val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WindowManager.LayoutParams.TYPE_PHONE
-                }
-
-                bubbleParams = WindowManager.LayoutParams(
-                    sizePx,
-                    sizePx,
-                    type,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                    PixelFormat.TRANSLUCENT
-                ).apply {
-                    gravity = Gravity.TOP or Gravity.START
-                    x = 24
-                    y = 260
-                }
-
-                val tv = TextView(this).apply {
-                    text = "J"
-                    textSize = 20f
-                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                    setTextColor(Color.parseColor("#E0F7FF"))
-                    gravity = Gravity.CENTER
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(Color.parseColor("#CC041124"))
-                        setStroke(5, Color.parseColor("#00F0FF"))
+                    if (conn.responseCode in 200..299) {
+                        val raw = BufferedReader(InputStreamReader(conn.inputStream)).readText()
+                        val json = JSONObject(raw)
+                        respuesta = json.getJSONArray("choices")
+                            .getJSONObject(0)
+                            .getJSONObject("message")
+                            .getString("content")
+                            .trim()
+                    }
+                    conn.disconnect()
+                } catch (_: Exception) {
+                    try {
+                        Thread.sleep(600)
+                    } catch (_: Exception) {
                     }
                 }
+            }
 
-                var initialX = 0
-                var initialY = 0
-                var initialTouchX = 0f
-                var initialTouchY = 0f
-                var moved = false
+            if (respuesta.isEmpty()) {
+                respuesta = "Parece que no hay conexión a internet en este momento, señor."
+            }
+            mainHandler.post { hablar(respuesta) }
+        }.start()
+    }
 
-                tv.setOnTouchListener { _, event ->
-                    val p = bubbleParams ?: return@setOnTouchListener false
-                    when (event.action) {
-                        MotionEvent.ACTION_DOWN -> {
-                            initialX = p.x
-                            initialY = p.y
-                            initialTouchX = event.rawX
-                            initialTouchY = event.rawY
-                            moved = false
-                            true
-                        }
-                        MotionEvent.ACTION_MOVE -> {
-                            val dx = (event.rawX - initialTouchX).toInt()
-                            val dy = (event.rawY - initialTouchY).toInt()
-                            if (abs(dx) > 10 || abs(dy) > 10) {
-                                moved = true
-                                p.x = initialX + dx
-                                p.y = initialY + dy
-                                windowManager?.updateViewLayout(tv, p)
-                            }
-                            true
-                        }
-                        MotionEvent.ACTION_UP -> {
-                            if (!moved) {
-                                debeReiniciar = !debeReiniciar
-                                (tv.background as? GradientDrawable)?.setStroke(
-                                    5,
-                                    if (debeReiniciar) Color.parseColor("#00F0FF") else Color.parseColor("#64748B")
-                                )
-                                if (debeReiniciar) {
-                                    MainActivity.onEstadoCallback?.invoke("ESCUCHA ACTIVA • DI \"JARVIS\"")
-                                    reiniciarEscucha(200)
-                                } else {
-                                    try { speechRecognizer?.stopListening() } catch (_: Exception) {}
-                                    MainActivity.onEstadoCallback?.invoke("EN ESPERA")
-                                }
-                            }
-                            true
-                        }
-                        else -> false
-                    }
-                }
-
-                tv.setOnLongClickListener {
-                    ocultarBurbujaFlotante()
-                    true
-                }
-
-                bubbleView = tv
-                windowManager?.addView(tv, bubbleParams)
-                bubbleVisible = true
-            } catch (_: Exception) {}
+    private fun notificarEstado(status: String, response: String?, active: Boolean) {
+        val intent = Intent(ACTION_STATUS_UPDATE).apply {
+            setPackage(packageName)
+            putExtra(EXTRA_STATUS, status)
+            if (response != null) putExtra(EXTRA_RESPONSE, response)
+            putExtra(EXTRA_ACTIVE, active)
         }
-    }
-
-    private fun ocultarBurbujaFlotante() {
-        handler.post {
-            try {
-                bubbleView?.let { windowManager?.removeView(it) }
-            } catch (_: Exception) {}
-            bubbleView = null
-            bubbleVisible = false
-        }
-    }
-
-    private fun crearCanalNotificacion() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "J.A.R.V.I.S. Voz en segundo plano",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(channel)
-        }
-    }
-
-    private fun construirNotificacion(): Notification {
-        val openIntent = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("J.A.R.V.I.S. en línea")
-            .setContentText("Escucha activa en segundo plano")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentIntent(openIntent)
-            .setOngoing(true)
-            .build()
-    }
-
-    private fun detenerServicio() {
-        debeReiniciar = false
-        isRunning = false
-        ocultarBurbujaFlotante()
-        restaurarSonidosSistema()
-        try { speechRecognizer?.destroy() } catch (_: Exception) {}
-        try { tts.shutdown() } catch (_: Exception) {}
-        try { wakeLock?.release() } catch (_: Exception) {}
-        MainActivity.onServiceStateCallback?.invoke(false)
-        stopForeground(true)
-        stopSelf()
-    }
-
-    override fun onDestroy() {
-        debeReiniciar = false
-        isRunning = false
-        ocultarBurbujaFlotante()
-        restaurarSonidosSistema()
-        try { speechRecognizer?.destroy() } catch (_: Exception) {}
-        try { tts.shutdown() } catch (_: Exception) {}
-        try { wakeLock?.release() } catch (_: Exception) {}
-        super.onDestroy()
+        sendBroadcast(intent)
     }
 }
 
-/**
- * Servicio de Accesibilidad para deslizar pantalla, inicio, recientes y atrás.
- */
+// =============================================================================
+// SERVICIO DE ACCESIBILIDAD PARA GESTOS Y NAVEGACIÓN POR VOZ
+// =============================================================================
 class JarvisAccessibilityService : AccessibilityService() {
 
     companion object {
+        @Volatile
         var instance: JarvisAccessibilityService? = null
     }
 
@@ -1298,23 +1283,43 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onDestroy() {
-        if (instance == this) instance = null
         super.onDestroy()
+        if (instance === this) instance = null
     }
 
-    fun swipeLeft() = dispatchSwipe(0.8f, 0.5f, 0.2f, 0.5f)
-    fun swipeRight() = dispatchSwipe(0.2f, 0.5f, 0.8f, 0.5f)
-    fun swipeUp() = dispatchSwipe(0.5f, 0.78f, 0.5f, 0.22f)
-    fun swipeDown() = dispatchSwipe(0.5f, 0.22f, 0.5f, 0.78f)
+    fun accionGlobal(action: Int) {
+        performGlobalAction(action)
+    }
 
-    private fun dispatchSwipe(x1: Float, y1: Float, x2: Float, y2: Float) {
+    fun deslizar(direccion: String) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
         val dm = resources.displayMetrics
-        val path = Path().apply {
-            moveTo(dm.widthPixels * x1, dm.heightPixels * y1)
-            lineTo(dm.widthPixels * x2, dm.heightPixels * y2)
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+
+        val path = Path()
+        when (direccion) {
+            "izquierda" -> {
+                path.moveTo(w * 0.85f, h * 0.5f)
+                path.lineTo(w * 0.15f, h * 0.5f)
+            }
+            "derecha" -> {
+                path.moveTo(w * 0.15f, h * 0.5f)
+                path.lineTo(w * 0.85f, h * 0.5f)
+            }
+            "arriba" -> {
+                path.moveTo(w * 0.5f, h * 0.78f)
+                path.lineTo(w * 0.5f, h * 0.25f)
+            }
+            else -> { // abajo
+                path.moveTo(w * 0.5f, h * 0.25f)
+                path.lineTo(w * 0.5f, h * 0.78f)
+            }
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 320)
-        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 320))
+            .build()
+        dispatchGesture(gesture, null, null)
     }
 }
