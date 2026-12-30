@@ -9,6 +9,11 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
@@ -24,9 +29,9 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import android.view.Gravity
-import android.widget.Button
+import android.view.View
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -46,18 +51,16 @@ import kotlin.concurrent.thread
 
 /**
  * J.A.R.V.I.S. para Android (Nativo en Kotlin)
- * - Escucha continua en segundo plano (funciona aunque estés en otras apps)
+ * - Interfaz holográfica animada con UN solo botón central (estilo Reactor Arc)
+ * - Escucha continua en segundo plano sin el molesto sonido "bip" del micrófono
  * - Activación por palabra clave: "Jarvis"
- * - Botón para ACTIVAR / DESACTIVAR la escucha continua
  * - Selección automática de la voz en español más natural disponible
  */
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var arcView: JarvisArcView
     private lateinit var txtEstado: TextView
-    private lateinit var txtHistorial: TextView
-    private lateinit var btnHablar: Button
-    private lateinit var btnEscuchaContinua: Button
-    private lateinit var scrollHistorial: ScrollView
+    private lateinit var txtSubEstado: TextView
 
     private val REQUEST_PERMISSIONS = 101
 
@@ -65,6 +68,7 @@ class MainActivity : AppCompatActivity() {
         var onLogCallback: ((String, String) -> Unit)? = null
         var onEstadoCallback: ((String) -> Unit)? = null
         var onServiceStateCallback: ((Boolean) -> Unit)? = null
+        var onRmsCallback: ((Float) -> Unit)? = null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,113 +76,95 @@ class MainActivity : AppCompatActivity() {
 
         construirInterfaz()
 
-        onLogCallback = { etiqueta, mensaje -> agregarLog(etiqueta, mensaje) }
-        onEstadoCallback = { estado -> runOnUiThread { txtEstado.text = estado } }
-        onServiceStateCallback = { activo -> actualizarBotonEscucha(activo) }
+        onLogCallback = { etiqueta, mensaje ->
+            // Solo mostrar en subtítulo si es un error importante de conexión/modelo
+            if (etiqueta.contains("ERROR", true) || etiqueta.contains("EXCEPCIÓN", true) || etiqueta.contains("GROQ 4", true)) {
+                runOnUiThread {
+                    txtSubEstado.text = "$etiqueta: $mensaje"
+                    txtSubEstado.setTextColor(0xFFF87171.toInt())
+                }
+            }
+        }
+        onEstadoCallback = { estado ->
+            runOnUiThread {
+                txtEstado.text = estado
+                arcView.setResponding(estado.contains("RESPONDIENDO", true))
+            }
+        }
+        onServiceStateCallback = { activo -> actualizarEstadoVisual(activo) }
+        onRmsCallback = { rms -> runOnUiThread { arcView.setAudioLevel(rms) } }
 
         solicitarPermisos()
-        actualizarBotonEscucha(JarvisVoiceService.isRunning)
+        actualizarEstadoVisual(JarvisVoiceService.isRunning)
     }
 
     private fun construirInterfaz() {
-        val layout = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF030712.toInt())
-            setPadding(48, 72, 48, 52)
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-
-        val titulo = TextView(this).apply {
-            text = "J.A.R.V.I.S."
-            textSize = 32f
-            setTextColor(0xFF00F0FF.toInt())
+            setBackgroundColor(0xFF020611.toInt())
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 12)
+            setPadding(32, 64, 32, 64)
         }
 
-        txtEstado = TextView(this).apply {
-            text = if (JarvisVoiceService.isRunning) {
-                "ESCUCHA CONTINUA ACTIVA • DI \"JARVIS\""
-            } else {
-                "EN LÍNEA • ESCUCHA CONTINUA DESACTIVADA"
-            }
-            textSize = 13f
-            setTextColor(0xFF67E8F9.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 28)
-        }
-
-        scrollHistorial = ScrollView(this).apply {
+        val arcContainer = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
-            setBackgroundColor(0xFF071526.toInt())
-            setPadding(24, 24, 24, 24)
         }
 
-        txtHistorial = TextView(this).apply {
-            text = "[SISTEMA] J.A.R.V.I.S. listo.\nDi \"Jarvis\" seguido de tu orden cuando la escucha continua esté activa.\n"
-            textSize = 15f
-            setTextColor(0xFFE0F7FF.toInt())
-            setLineSpacing(6f, 1.15f)
-        }
-        scrollHistorial.addView(txtHistorial)
-
-        btnEscuchaContinua = Button(this).apply {
-            textSize = 15f
-            val params = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                140
+        arcView = JarvisArcView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
             )
-            params.topMargin = 28
-            layoutParams = params
             setOnClickListener { alternarEscuchaContinua() }
         }
+        arcContainer.addView(arcView)
 
-        btnHablar = Button(this).apply {
-            text = "🎤  HABLAR AHORA"
-            textSize = 15f
-            setTextColor(0xFF030712.toInt())
-            setBackgroundColor(0xFF00F0FF.toInt())
-            val params = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                140
-            )
-            params.topMargin = 20
-            layoutParams = params
-            setOnClickListener {
-                if (!JarvisVoiceService.isRunning) {
-                    iniciarServicioEscucha()
-                }
-                val intent = Intent(this@MainActivity, JarvisVoiceService::class.java).apply {
-                    action = JarvisVoiceService.ACTION_FORCE_LISTEN
-                }
-                startService(intent)
+        txtEstado = TextView(this).apply {
+            text = if (JarvisVoiceService.isRunning) {
+                "ESCUCHANDO • DI \"JARVIS\""
+            } else {
+                "TOCA EL NÚCLEO PARA ACTIVAR"
             }
+            textSize = 14f
+            letterSpacing = 0.14f
+            setTextColor(0xFF67E8F9.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, 16, 0, 8)
         }
 
-        layout.addView(titulo)
-        layout.addView(txtEstado)
-        layout.addView(scrollHistorial)
-        layout.addView(btnEscuchaContinua)
-        layout.addView(btnHablar)
-        setContentView(layout)
+        txtSubEstado = TextView(this).apply {
+            text = "SISTEMA EN LÍNEA"
+            textSize = 11f
+            letterSpacing = 0.12f
+            setTextColor(0xFF334155.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 24)
+        }
+
+        root.addView(arcContainer)
+        root.addView(txtEstado)
+        root.addView(txtSubEstado)
+        setContentView(root)
     }
 
-    private fun actualizarBotonEscucha(activo: Boolean) {
+    private fun actualizarEstadoVisual(activo: Boolean) {
         runOnUiThread {
+            arcView.setActive(activo)
             if (activo) {
-                btnEscuchaContinua.text = "🛑  DESACTIVAR ESCUCHA CONTINUA"
-                btnEscuchaContinua.setTextColor(0xFFFFFFFF.toInt())
-                btnEscuchaContinua.setBackgroundColor(0xFFDC2626.toInt())
-                txtEstado.text = "ESCUCHA ACTIVA EN SEGUNDO PLANO • DI \"JARVIS\""
+                txtEstado.text = "ESCUCHANDO • DI \"JARVIS\""
+                txtEstado.setTextColor(0xFF00F0FF.toInt())
+                txtSubEstado.text = "TOCA EL NÚCLEO PARA DESACTIVAR"
+                txtSubEstado.setTextColor(0xFF38BDF8.toInt())
             } else {
-                btnEscuchaContinua.text = "🟢  ACTIVAR ESCUCHA CONTINUA (\"JARVIS\")"
-                btnEscuchaContinua.setTextColor(0xFF030712.toInt())
-                btnEscuchaContinua.setBackgroundColor(0xFF10B981.toInt())
-                txtEstado.text = "EN LÍNEA • ESCUCHA CONTINUA DESACTIVADA"
+                txtEstado.text = "EN ESPERA"
+                txtEstado.setTextColor(0xFF64748B.toInt())
+                txtSubEstado.text = "TOCA EL NÚCLEO PARA ACTIVAR"
+                txtSubEstado.setTextColor(0xFF334155.toInt())
             }
         }
     }
@@ -189,7 +175,6 @@ class MainActivity : AppCompatActivity() {
                 action = JarvisVoiceService.ACTION_STOP
             }
             startService(stopIntent)
-            agregarLog("[SISTEMA]", "Escucha continua desactivada.")
         } else {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED
@@ -210,7 +195,6 @@ class MainActivity : AppCompatActivity() {
         } else {
             startService(intent)
         }
-        agregarLog("[SISTEMA]", "Escucha continua activada. Puedes salir de la app y decir \"Jarvis\".")
     }
 
     private fun solicitarPermisos() {
@@ -229,18 +213,161 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun agregarLog(etiqueta: String, mensaje: String) {
-        runOnUiThread {
-            txtHistorial.append("\n$etiqueta: $mensaje\n")
-            scrollHistorial.post { scrollHistorial.fullScroll(ScrollView.FOCUS_DOWN) }
-        }
-    }
-
     override fun onDestroy() {
         onLogCallback = null
         onEstadoCallback = null
         onServiceStateCallback = null
+        onRmsCallback = null
         super.onDestroy()
+    }
+}
+
+/**
+ * Vista personalizada holográfica inspirada en el núcleo/HUD de J.A.R.V.I.S.
+ * Funciona como el único botón central para activar/desactivar la app y
+ * reacciona en tiempo real al nivel de voz del micrófono.
+ */
+class JarvisArcView(context: Context) : View(context) {
+
+    private var isActive = false
+    private var isResponding = false
+    private var angleOuter = 0f
+    private var angleMid = 0f
+    private var angleInner = 0f
+    private var pulsePhase = 0f
+    private var audioLevel = 0f
+
+    private val rect = RectF()
+    private val paintRing = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val paintTick = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val paintGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val paintFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val paintText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#E0F7FF")
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    }
+
+    fun setActive(active: Boolean) {
+        isActive = active
+        if (!active) {
+            isResponding = false
+            audioLevel = 0f
+        }
+        invalidate()
+    }
+
+    fun setResponding(responding: Boolean) {
+        isResponding = responding
+        invalidate()
+    }
+
+    fun setAudioLevel(rmsDb: Float) {
+        // Normalizar RMS de Android (suele ir de -2 a 12)
+        val norm = ((rmsDb + 2f) / 12f).coerceIn(0f, 1f)
+        audioLevel = audioLevel * 0.65f + norm * 0.35f
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+
+        val cx = width / 2f
+        val cy = height / 2f
+        val baseRadius = (minOf(width, height) * 0.42f).coerceAtLeast(100f)
+
+        val speedMult = when {
+            isResponding -> 2.4f
+            isActive -> 1.0f + audioLevel * 2.0f
+            else -> 0.25f
+        }
+
+        angleOuter = (angleOuter + 0.45f * speedMult) % 360f
+        angleMid = (angleMid - 0.7f * speedMult) % 360f
+        angleInner = (angleInner + 1.15f * speedMult) % 360f
+        pulsePhase = (pulsePhase + 0.06f * speedMult) % (2f * Math.PI.toFloat())
+
+        val pulse = kotlin.math.sin(pulsePhase) * (if (isActive) 4f + audioLevel * 10f else 1.5f)
+        val primaryColor = if (isActive) Color.parseColor("#00F0FF") else Color.parseColor("#1E3A5F")
+        val secondaryColor = if (isActive) Color.parseColor("#38BDF8") else Color.parseColor("#0F233A")
+        val alphaBase = if (isActive) 255 else 150
+
+        // Resplandor radial suave de fondo
+        paintFill.color = Color.argb(if (isActive) (28 + (audioLevel * 30).toInt()) else 12, 0, 240, 255)
+        canvas.drawCircle(cx, cy, baseRadius * 0.92f + pulse, paintFill)
+
+        // Anillo exterior fino
+        paintRing.color = primaryColor
+        paintRing.alpha = (alphaBase * 0.45f).toInt()
+        paintRing.strokeWidth = 3f
+        canvas.drawCircle(cx, cy, baseRadius, paintRing)
+
+        // Arcos segmentados exteriores giratorios
+        val rOuterArc = baseRadius * 0.92f
+        rect.set(cx - rOuterArc, cy - rOuterArc, cx + rOuterArc, cy + rOuterArc)
+        paintRing.color = primaryColor
+        paintRing.alpha = alphaBase
+        paintRing.strokeWidth = 10f
+        for (i in 0 until 3) {
+            canvas.drawArc(rect, angleOuter + i * 120f, 38f, false, paintRing)
+        }
+
+        // Anillo de marcas radiales (estilo radar HUD)
+        val rTicksOuter = baseRadius * 0.80f
+        val rTicksInner = baseRadius * 0.72f
+        paintTick.color = secondaryColor
+        paintTick.alpha = (alphaBase * 0.75f).toInt()
+        paintTick.strokeWidth = 3f
+        for (i in 0 until 48) {
+            val deg = angleMid + i * 7.5f
+            val rad = Math.toRadians(deg.toDouble())
+            val cos = kotlin.math.cos(rad).toFloat()
+            val sin = kotlin.math.sin(rad).toFloat()
+            val inner = if (i % 4 == 0) rTicksInner - 8f else rTicksInner
+            canvas.drawLine(cx + cos * inner, cy + sin * inner, cx + cos * rTicksOuter, cy + sin * rTicksOuter, paintTick)
+        }
+
+        // Anillo medio discontinuo giratorio
+        val rMid = baseRadius * 0.62f + pulse * 0.4f
+        rect.set(cx - rMid, cy - rMid, cx + rMid, cy + rMid)
+        paintRing.color = secondaryColor
+        paintRing.alpha = alphaBase
+        paintRing.strokeWidth = 6f
+        for (i in 0 until 4) {
+            canvas.drawArc(rect, angleMid + i * 90f, 52f, false, paintRing)
+        }
+
+        // Anillo principal del núcleo con brillo
+        val rCore = baseRadius * 0.46f + pulse * 0.6f
+        paintGlow.color = primaryColor
+        paintGlow.alpha = if (isActive) (70 + (audioLevel * 70).toInt()) else 25
+        paintGlow.strokeWidth = 22f
+        canvas.drawCircle(cx, cy, rCore, paintGlow)
+
+        paintRing.color = primaryColor
+        paintRing.alpha = alphaBase
+        paintRing.strokeWidth = 8f
+        canvas.drawCircle(cx, cy, rCore, paintRing)
+
+        // Segmentos internos del núcleo
+        val rInnerArc = baseRadius * 0.39f
+        rect.set(cx - rInnerArc, cy - rInnerArc, cx + rInnerArc, cy + rInnerArc)
+        paintRing.strokeWidth = 4f
+        paintRing.alpha = (alphaBase * 0.85f).toInt()
+        for (i in 0 until 2) {
+            canvas.drawArc(rect, angleInner + i * 180f, 110f, false, paintRing)
+        }
+
+        // Fondo oscuro del núcleo central
+        paintFill.color = Color.parseColor("#041124")
+        canvas.drawCircle(cx, cy, rCore - 6f, paintFill)
+
+        // Texto central J.A.R.V.I.S.
+        paintText.textSize = baseRadius * 0.16f
+        paintText.color = if (isActive) Color.parseColor("#E0F7FF") else Color.parseColor("#64748B")
+        val yOffset = (paintText.descent() + paintText.ascent()) / 2f
+        canvas.drawText("J.A.R.V.I.S.", cx, cy - yOffset, paintText)
+
+        postInvalidateOnAnimation()
     }
 }
 
@@ -264,8 +391,8 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
     private var isSpeaking = false
     private var esperaComandoSinWakeWord = false
     private var debeReiniciar = true
-
-    companion object {
+    private var originalNotificationVolume = -1
+    private var originalSystemVolume = -1
         const val CHANNEL_ID = "jarvis_voice_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_START = "com.example.jarvis.ACTION_START"
@@ -421,10 +548,14 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
             speechRecognizer?.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     isListening = true
+                    // Restaurar volumen del sistema después de evitar el "bip"
+                    handler.postDelayed({ restaurarSonidosSistema() }, 350)
                 }
 
                 override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onRmsChanged(rmsdB: Float) {
+                    MainActivity.onRmsCallback?.invoke(rmsdB)
+                }
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {
                     isListening = false
@@ -432,6 +563,7 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
 
                 override fun onError(error: Int) {
                     isListening = false
+                    restaurarSonidosSistema()
                     if (debeReiniciar && !isSpeaking) {
                         reiniciarEscucha(450)
                     }
@@ -439,6 +571,7 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
 
                 override fun onResults(results: Bundle?) {
                     isListening = false
+                    restaurarSonidosSistema()
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val texto = matches?.firstOrNull()?.trim().orEmpty()
 
@@ -450,46 +583,46 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
                             esperaComandoSinWakeWord = false
                             val comandoLimpio = lower
                                 .replace("hola jarvis", "")
-                                .replace("jarvis", "")
-                                .replace("yarvis", "")
-                                .replace("harvis", "")
-                                .trim()
+    private fun silenciarBipMicrofono() {
+        try {
+            if (originalNotificationVolume == -1) {
+                originalNotificationVolume = audioManager.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
+            }
+            if (originalSystemVolume == -1) {
+                originalSystemVolume = audioManager.getStreamVolume(AudioManager.STREAM_SYSTEM)
+            }
+            audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0)
+            audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0)
+        } catch (_: Exception) {}
+    }
 
-                            MainActivity.onLogCallback?.invoke("[TÚ]", texto)
-
-                            if (comandoLimpio.isBlank()) {
-                                esperaComandoSinWakeWord = true
-                                hablar("A sus órdenes, señor. ¿Qué necesita?")
-                                return
-                            } else {
-                                procesarComando(comandoLimpio)
-                                return
-                            }
-                        }
-                    }
-
-                    if (debeReiniciar && !isSpeaking) {
-                        reiniciarEscucha(300)
-                    }
-                }
-
-                override fun onPartialResults(partialResults: Bundle?) {}
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-        }
+    private fun restaurarSonidosSistema() {
+        try {
+            if (originalNotificationVolume != -1) {
+                audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, originalNotificationVolume, 0)
+                originalNotificationVolume = -1
+            }
+            if (originalSystemVolume != -1) {
+                audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, originalSystemVolume, 0)
+                originalSystemVolume = -1
+            }
+        } catch (_: Exception) {}
     }
 
     private fun reiniciarEscucha(delayMs: Long) {
         handler.postDelayed({
             if (!debeReiniciar || isSpeaking || isListening) return@postDelayed
             try {
+                silenciarBipMicrofono()
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-ES")
                     putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
                 }
                 speechRecognizer?.startListening(intent)
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                restaurarSonidosSistema()
+            }
         }, delayMs)
     }
 
@@ -607,15 +740,37 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
                 if (conn.responseCode == 200) {
                     val respuesta = BufferedReader(InputStreamReader(conn.inputStream)).readText()
                     val data = JSONObject(respuesta).getJSONArray("data")
+                    val ids = mutableListOf<String>()
                     for (i in 0 until data.length()) {
-                        val id = data.getJSONObject(i).getString("id")
-                        if (!id.contains("whisper") && !id.contains("guard") && !id.contains("tts")) {
-                            activeModel = id
-                            break
-                        }
+                        ids.add(data.getJSONObject(i).getString("id"))
                     }
+                    // Priorizar modelos de chat confiables
+                    val preferidos = listOf(
+                        "llama-3.3-70b-versatile",
+                        "llama-3.1-8b-instant",
+                        "llama3-70b-8192",
+                        "llama3-8b-8192",
+                        "gemma2-9b-it"
+                    )
+                    val encontrado = preferidos.firstOrNull { it in ids }
+                        ?: ids.firstOrNull { id ->
+                            !id.contains("whisper", true) &&
+                            !id.contains("guard", true) &&
+                            !id.contains("tts", true) &&
+                            !id.contains("embed", true) &&
+                            !id.contains("vision", true) &&
+                            !id.contains("orpheus", true)
+                        }
+                    if (encontrado != null) {
+                        activeModel = encontrado
+                        MainActivity.onLogCallback?.invoke("[GROQ]", "Modelo activo: $activeModel")
+                    }
+                } else {
+                    MainActivity.onLogCallback?.invoke("[GROQ ERROR]", "No se pudieron listar modelos (HTTP ${conn.responseCode})")
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                MainActivity.onLogCallback?.invoke("[GROQ ERROR]", "Fallo al detectar modelo: ${e.message}")
+            }
         }
     }
 
@@ -662,9 +817,11 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
                         .trim()
                     hablar(reply)
                 } else {
+                    MainActivity.onLogCallback?.invoke("[GROQ ${conn.responseCode}]", jsonText.take(200))
                     hablar("Hay una interferencia en la conexión con Groq, señor.")
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                MainActivity.onLogCallback?.invoke("[GROQ EXCEPCIÓN]", e.message ?: "Error desconocido")
                 hablar("No hay conexión con Groq en este momento, señor.")
             }
         }
@@ -681,6 +838,7 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         debeReiniciar = false
         isRunning = false
+        restaurarSonidosSistema()
         handler.removeCallbacksAndMessages(null)
         try { speechRecognizer?.destroy() } catch (_: Exception) {}
         try {
