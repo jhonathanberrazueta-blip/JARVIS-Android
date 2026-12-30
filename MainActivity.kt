@@ -200,7 +200,9 @@ class MainActivity : AppCompatActivity() {
     private fun solicitarPermisos() {
         val permisos = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.CAMERA
+            Manifest.permission.CAMERA,
+            Manifest.permission.READ_CALENDAR,
+            Manifest.permission.WRITE_CALENDAR
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             permisos.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -210,6 +212,16 @@ class MainActivity : AppCompatActivity() {
         }
         if (faltantes.isNotEmpty()) {
             ActivityCompat.requestPermissions(this, faltantes.toTypedArray(), REQUEST_PERMISSIONS)
+        }
+        // Permiso especial para cambiar el brillo de la pantalla
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(this)) {
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+            } catch (_: Exception) {}
         }
     }
 
@@ -393,6 +405,8 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
     private var debeReiniciar = true
     private var originalNotificationVolume = -1
     private var originalSystemVolume = -1
+
+    companion object {
         const val CHANNEL_ID = "jarvis_voice_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_START = "com.example.jarvis.ACTION_START"
@@ -583,6 +597,33 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
                             esperaComandoSinWakeWord = false
                             val comandoLimpio = lower
                                 .replace("hola jarvis", "")
+                                .replace("jarvis", "")
+                                .replace("yarvis", "")
+                                .replace("harvis", "")
+                                .trim()
+
+                            if (comandoLimpio.isBlank()) {
+                                esperaComandoSinWakeWord = true
+                                hablar("A sus órdenes, señor. ¿Qué necesita?")
+                                return
+                            } else {
+                                procesarComando(comandoLimpio)
+                                return
+                            }
+                        }
+                    }
+
+                    if (debeReiniciar && !isSpeaking) {
+                        reiniciarEscucha(300)
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+        }
+    }
+
     private fun silenciarBipMicrofono() {
         try {
             if (originalNotificationVolume == -1) {
@@ -671,6 +712,44 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
+        // Control de brillo de pantalla
+        if (cmd.contains("brillo") || cmd.contains("pantalla más brillante") || cmd.contains("pantalla mas brillante")) {
+            ajustarBrillo(cmd)
+            return
+        }
+
+        // Calendario
+        if (cmd.contains("calendario") || cmd.contains("agenda") || cmd.contains("evento")) {
+            try {
+                val intent = Intent(Intent.ACTION_INSERT).apply {
+                    data = android.provider.CalendarContract.Events.CONTENT_URI
+                    putExtra(android.provider.CalendarContract.Events.TITLE, "Recordatorio de J.A.R.V.I.S.")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+                hablar("Abriendo el calendario, señor.")
+            } catch (_: Exception) {
+                hablar("No pude abrir el calendario, señor.")
+            }
+            return
+        }
+
+        // Controles rápidos del teléfono (Wi-Fi, Bluetooth, Ajustes)
+        if (cmd.contains("wifi") || cmd.contains("wi-fi")) {
+            try {
+                startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                hablar("Abriendo configuración de Wi-Fi, señor.")
+            } catch (_: Exception) {}
+            return
+        }
+        if (cmd.contains("bluetooth")) {
+            try {
+                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                hablar("Abriendo configuración de Bluetooth, señor.")
+            } catch (_: Exception) {}
+            return
+        }
+
         // Hora y fecha
         if (cmd.contains("hora")) {
             val hora = SimpleDateFormat("HH:mm", Locale("es", "ES")).format(Date())
@@ -681,6 +760,19 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
             val fecha = SimpleDateFormat("EEEE d 'de' MMMM", Locale("es", "ES")).format(Date())
             hablar("Hoy es $fecha, señor.")
             return
+        }
+
+        // Abrir apps específicas o cualquier app instalada por nombre
+        if (cmd.startsWith("abre ") || cmd.startsWith("abrir ") || cmd.startsWith("inicia ") || cmd.startsWith("pon ")) {
+            val appName = cmd
+                .replaceFirst("abre ", "")
+                .replaceFirst("abrir ", "")
+                .replaceFirst("inicia ", "")
+                .replaceFirst("pon ", "")
+                .trim()
+            if (abrirAplicacionPorNombre(appName)) {
+                return
+            }
         }
 
         // Abrir apps y ajustes
@@ -713,6 +805,66 @@ class JarvisVoiceService : Service(), TextToSpeech.OnInitListener {
         }
 
         consultarGroq(cmd)
+    }
+
+    private fun ajustarBrillo(cmd: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(this)) {
+            hablar("Necesito permiso para modificar los ajustes del sistema y controlar el brillo, señor.")
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+            } catch (_: Exception) {}
+            return
+        }
+
+        try {
+            val resolver = contentResolver
+            val actual = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, 125)
+            val nuevo = when {
+                cmd.contains("máximo") || cmd.contains("maximo") || cmd.contains("100") || cmd.contains("todo") -> 255
+                cmd.contains("mínimo") || cmd.contains("minimo") || cmd.contains("bajo del todo") -> 15
+                cmd.contains("sub") || cmd.contains("aument") || cmd.contains("más") || cmd.contains("mas") -> (actual + 60).coerceAtMost(255)
+                cmd.contains("baj") || cmd.contains("reduc") || cmd.contains("menos") -> (actual - 60).coerceAtLeast(15)
+                else -> (actual + 50).coerceAtMost(255)
+            }
+            Settings.System.putInt(
+                resolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            )
+            Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, nuevo)
+            hablar("Brillo ajustado, señor.")
+        } catch (_: Exception) {
+            hablar("No pude modificar el brillo de la pantalla, señor.")
+        }
+    }
+
+    private fun abrirAplicacionPorNombre(nombreBuscado: String): Boolean {
+        if (nombreBuscado.isBlank()) return false
+        try {
+            val pm = packageManager
+            val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            val match = apps.firstOrNull { app ->
+                val label = pm.getApplicationLabel(app).toString().lowercase(Locale.ROOT)
+                val launch = pm.getLaunchIntentForPackage(app.packageName)
+                launch != null && (label.contains(nombreBuscado) || nombreBuscado.contains(label))
+            }
+            if (match != null) {
+                val launchIntent = pm.getLaunchIntentForPackage(match.packageName)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (launchIntent != null) {
+                    val label = pm.getApplicationLabel(match).toString()
+                    startActivity(launchIntent)
+                    hablar("Abriendo $label, señor.")
+                    return true
+                }
+            }
+        } catch (_: Exception) {}
+        return false
     }
 
     private fun alternarLinterna(encender: Boolean) {
