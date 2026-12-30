@@ -27,6 +27,7 @@ jobs:
         mkdir -p app/src/main/java/com/example/jarvis
         mkdir -p app/src/main/res/mipmap-xxxhdpi
         mkdir -p app/src/main/res/xml
+        mkdir -p app/src/main/res/values
   
         cp MainActivity.kt app/src/main/java/com/example/jarvis/MainActivity.kt
   
@@ -173,4 +174,3 @@ jobs:
       with:
         name: JARVIS-APK
         path: app/build/outputs/apk/debug/app-debug.apk
-    
