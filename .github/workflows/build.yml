@@ -37,6 +37,12 @@ jobs:
           ICON_ATTRS='android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"'
         fi
   
+        cat <<EOF > gradle.properties
+        android.useAndroidX=true
+        android.enableJetifier=true
+        org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+        EOF
+  
         cat <<EOF > settings.gradle
         pluginManagement {
             repositories {
