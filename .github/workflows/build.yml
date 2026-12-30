@@ -32,13 +32,17 @@ jobs:
           cp MainActivity.kt app/src/main/java/com/example/jarvis/MainActivity.kt
         fi
   
-        # Copiar el icono si existe en el repositorio
-        if [ -f "icon.png" ]; then
-          cp icon.png app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
-        elif [ -f "icon.jpg" ]; then
-          cp icon.jpg app/src/main/res/mipmap-xxxhdpi/ic_launcher.jpg
-        elif [ -f "ic_launcher.png" ]; then
-          cp ic_launcher.png app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+        # Buscar cualquier imagen en la raíz del repositorio para usarla como icono
+        ICON_FILE=$(find . -maxdepth 1 -type f \( -iname "*.png" -o -iname "*.jpg" -o -iname "*.jpeg" \) | head -n 1)
+        ICON_ATTR=""
+        if [ -n "$ICON_FILE" ]; then
+          EXT="${ICON_FILE##*.}"
+          EXT_LOWER=$(echo "$EXT" | tr '[:upper:]' '[:lower:]')
+          cp "$ICON_FILE" "app/src/main/res/mipmap-xxxhdpi/ic_launcher.$EXT_LOWER"
+          ICON_ATTR='android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"'
+          echo "Icono detectado y copiado: $ICON_FILE"
+        else
+          echo "No se encontró imagen de icono; se usará el icono por defecto."
         fi
   
         cat << 'EOF' > settings.gradle
@@ -88,8 +92,8 @@ jobs:
                 applicationId "com.example.jarvis"
                 minSdk 24
                 targetSdk 34
-                versionCode 3
-                versionName "2.1"
+                versionCode 4
+                versionName "2.2"
             }
   
             buildTypes {
@@ -114,7 +118,7 @@ jobs:
         }
         EOF
   
-        cat << 'EOF' > app/src/main/AndroidManifest.xml
+        cat << EOF > app/src/main/AndroidManifest.xml
         <?xml version="1.0" encoding="utf-8"?>
         <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   
@@ -128,8 +132,7 @@ jobs:
             <application
                 android:allowBackup="true"
                 android:label="J.A.R.V.I.S."
-                android:icon="@mipmap/ic_launcher"
-                android:roundIcon="@mipmap/ic_launcher"
+                $ICON_ATTR
                 android:supportsRtl="true"
                 android:theme="@style/Theme.AppCompat.NoActionBar">
                 <activity
@@ -159,4 +162,3 @@ jobs:
       with:
         name: JARVIS-APK
         path: app/build/outputs/apk/debug/app-debug.apk
-
