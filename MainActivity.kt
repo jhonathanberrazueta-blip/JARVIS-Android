@@ -39,6 +39,13 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 import kotlin.math.abs
 
@@ -50,6 +57,9 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val REQ_PERMISSIONS = 101
         const val REQ_OVERLAY = 102
+        // 👇 PEGA AQUÍ TU API KEY DE GROQ (empieza con gsk_...)
+        const val GROQ_API_KEY = "TU_API_KEY_DE_GROQ_AQUI"
+        const val GROQ_MODEL = "llama-3.1-8b-instant"
         var isServiceRunning = false
     }
 
@@ -64,7 +74,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "SISTEMA ASISTENTE"
+            text = "SISTEMA ASISTENTE • GROQ AI"
             textSize = 14f
             letterSpacing = 0.25f
             setTextColor(Color.parseColor("#64B5F6"))
@@ -94,7 +104,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(statusText)
 
         val hintText = TextView(this).apply {
-            text = "\nComandos:\n• \"Jarvis\" (saludo / confirmación)\n• \"Subir / bajar volumen\" • \"Silencio\"\n• \"Pausa\" • \"Play\" • \"Siguiente\" • \"Anterior\"\n• \"Abre la cámara\" • \"Cámara frontal\" • \"Toma la foto\""
+            text = "\nComandos:\n• \"Jarvis\" (saludo)\n• \"Subir / bajar volumen\" • \"Silencio\"\n• \"Pausa\" • \"Play\" • \"Siguiente\" • \"Anterior\"\n• \"Abre la cámara\" • \"Cámara frontal\" • \"Toma la foto\"\n• O haz cualquier pregunta (Groq AI)"
             textSize = 12f
             setTextColor(Color.parseColor("#546E7A"))
             gravity = Gravity.CENTER
@@ -114,7 +124,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateUI() {
         reactorView.setActive(isServiceRunning)
         statusText.text = if (isServiceRunning) {
-            "J.A.R.V.I.S. EN LÍNEA, SEÑOR\nBurbuja y voz habilitadas"
+            "J.A.R.V.I.S. EN LÍNEA, SEÑOR\nBurbuja, voz y Groq activos"
         } else {
             "APAGADO\nToca el reactor para encender"
         }
@@ -309,7 +319,7 @@ class BubbleView(context: Context) : View(context) {
 }
 
 /**
- * Servicio en primer plano sin bucles de audio, con voz natural y cámara nativa del teléfono.
+ * Servicio en primer plano: burbuja, voz natural sin bucles, comandos locales y Groq AI.
  */
 class JarvisService : Service(), TextToSpeech.OnInitListener {
 
@@ -358,7 +368,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 tts?.language = Locale("es", "ES")
             }
 
-            // Seleccionar la mejor voz natural / de red disponible en español
             try {
                 val voices = tts?.voices ?: emptySet()
                 val bestVoice = voices
@@ -376,7 +385,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             tts?.setPitch(0.96f)
             tts?.setSpeechRate(1.0f)
 
-            // Pausar el micrófono mientras J.A.R.V.I.S. habla para evitar que se repita a sí mismo
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     isSpeaking = true
@@ -604,12 +612,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }, delayMs)
     }
 
-    /**
-     * Devuelve true si habló (porque el reinicio del micrófono lo hará onDone() del TTS).
-     */
     private fun processCommand(cmd: String): Boolean {
         val now = System.currentTimeMillis()
-        // Filtro anti-repetición: ignorar el mismo comando si ocurre en menos de 2.2 segundos
         if (cmd == lastCommandText && (now - lastCommandTime) < 2200) {
             return false
         }
@@ -694,30 +698,104 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             cmd.contains("toma la foto") || cmd.contains("tomar foto") ||
             cmd.contains("toma foto") || cmd.contains("saca la foto") ||
             cmd.contains("captura") -> {
-                // Envía el botón físico de cámara / volumen para disparar dentro de la app de cámara nativa
                 sendCameraShutterKey()
                 speak("Listo, señor.")
                 return true
             }
 
-            // --- 4. SALUDO / RESPUESTA ESTILO JARVIS ---
-            cmd.contains("jarvis") || cmd.contains("estás ahí") || cmd.contains("estas ahi") ||
-            cmd.contains("hola") || cmd.contains("me escuchas") -> {
+            // --- 4. SALUDO RÁPIDO (solo si dice únicamente "jarvis" o "hola") ---
+            cmd == "jarvis" || cmd == "hola jarvis" || cmd == "hola" || cmd == "me escuchas" -> {
                 speak(wakeReplies.random())
                 return true
             }
 
-            cmd.contains("gracias") -> {
+            cmd == "gracias" || cmd == "gracias jarvis" -> {
                 speak("Es un placer servirle, señor.")
                 return true
             }
 
-            cmd.contains("cómo estás") || cmd.contains("como estas") -> {
-                speak("Todos mis sistemas operan correctamente, señor.")
+            // --- 5. CUALQUIER OTRA PREGUNTA -> GROQ AI ---
+            cmd.length > 3 -> {
+                askGroq(cmd)
                 return true
             }
         }
         return false
+    }
+
+    private fun askGroq(question: String) {
+        val apiKey = MainActivity.GROQ_API_KEY
+        if (apiKey.isBlank() || apiKey == "TU_API_KEY_DE_GROQ_AQUI") {
+            speak("Señor, primero debe colocar su clave de Groq en el código.")
+            return
+        }
+
+        // Pausar el micrófono mientras Groq responde
+        isSpeaking = true
+        stopListeningTemporarily()
+
+        Thread {
+            try {
+                val url = URL("https://api.groq.com/openai/v1/chat/completions")
+                val conn = url.openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.setRequestProperty("Authorization", "Bearer $apiKey")
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.connectTimeout = 10000
+                conn.readTimeout = 15000
+                conn.doOutput = true
+
+                val messages = JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("role", "system")
+                        put(
+                            "content",
+                            "Eres J.A.R.V.I.S., el asistente de voz elegante y servicial. " +
+                            "Llama al usuario únicamente 'Señor'. Responde en español, de forma clara, " +
+                            "natural y muy breve (máximo 2 oraciones) porque tu respuesta será leída en voz alta."
+                        )
+                    })
+                    put(JSONObject().apply {
+                        put("role", "user")
+                        put("content", question)
+                    })
+                }
+
+                val body = JSONObject().apply {
+                    put("model", MainActivity.GROQ_MODEL)
+                    put("messages", messages)
+                    put("temperature", 0.6)
+                    put("max_tokens", 120)
+                }
+
+                OutputStreamWriter(conn.outputStream).use {
+                    it.write(body.toString())
+                    it.flush()
+                }
+
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val responseText = BufferedReader(InputStreamReader(stream)).use { it.readText() }
+                conn.disconnect()
+
+                val reply = if (code in 200..299) {
+                    val json = JSONObject(responseText)
+                    json.getJSONArray("choices")
+                        .getJSONObject(0)
+                        .getJSONObject("message")
+                        .getString("content")
+                        .trim()
+                } else {
+                    "Disculpe, señor. Hubo un problema al conectar con Groq."
+                }
+
+                handler.post { speak(reply) }
+            } catch (_: Exception) {
+                handler.post {
+                    speak("Disculpe, señor. No pude obtener respuesta de Groq en este momento.")
+                }
+            }
+        }.start()
     }
 
     private fun adjustVolume(direction: Int, steps: Int) {
@@ -754,7 +832,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
                 } else {
                     putExtra("android.intent.extras.CAMERA_FACING", 0)
-                    putExtra("android.intent.extra.LENS_FACING_BACK", 1)
+                    putExtra("android.intent.extras.LENS_FACING_BACK", 1)
                 }
             }
             startActivity(intent)
