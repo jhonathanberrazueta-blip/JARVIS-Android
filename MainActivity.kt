@@ -2,35 +2,23 @@ package com.example.jarvis
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ImageFormat
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
-import android.graphics.SurfaceTexture
-import android.hardware.camera2.CameraCaptureSession
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraDevice
-import android.hardware.camera2.CameraManager
-import android.hardware.camera2.CaptureRequest
 import android.media.AudioManager
-import android.media.ImageReader
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.provider.MediaStore
@@ -39,21 +27,18 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.Surface
-import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import java.io.OutputStream
 import java.util.Locale
 import kotlin.math.abs
 
@@ -79,7 +64,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "SISTEMA ASISTENTE • SR. DAVID"
+            text = "SISTEMA ASISTENTE"
             textSize = 14f
             letterSpacing = 0.25f
             setTextColor(Color.parseColor("#64B5F6"))
@@ -109,7 +94,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(statusText)
 
         val hintText = TextView(this).apply {
-            text = "\nComandos:\n• \"Jarvis\" (saludo / confirmación)\n• \"Subir / bajar volumen\" • \"Silencio\"\n• \"Pausa\" • \"Play\" • \"Siguiente\" • \"Anterior\"\n• \"Abre la cámara\" → \"Cámara frontal / trasera\"\n• \"Toma la foto\" • \"Cierra la cámara\""
+            text = "\nComandos:\n• \"Jarvis\" (saludo / confirmación)\n• \"Subir / bajar volumen\" • \"Silencio\"\n• \"Pausa\" • \"Play\" • \"Siguiente\" • \"Anterior\"\n• \"Abre la cámara\" • \"Cámara frontal\" • \"Toma la foto\""
             textSize = 12f
             setTextColor(Color.parseColor("#546E7A"))
             gravity = Gravity.CENTER
@@ -129,7 +114,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateUI() {
         reactorView.setActive(isServiceRunning)
         statusText.text = if (isServiceRunning) {
-            "J.A.R.V.I.S. EN LÍNEA, SR. DAVID\nBurbuja y voz habilitadas"
+            "J.A.R.V.I.S. EN LÍNEA, SEÑOR\nBurbuja y voz habilitadas"
         } else {
             "APAGADO\nToca el reactor para encender"
         }
@@ -324,7 +309,7 @@ class BubbleView(context: Context) : View(context) {
 }
 
 /**
- * Servicio en primer plano con personalidad J.A.R.V.I.S. para el señor David.
+ * Servicio en primer plano sin bucles de audio, con voz natural y cámara nativa del teléfono.
  */
 class JarvisService : Service(), TextToSpeech.OnInitListener {
 
@@ -336,26 +321,26 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private lateinit var audioManager: AudioManager
 
     private var isListeningEnabled = true
+    private var isSpeaking = false
     private var isRestartScheduled = false
-    private var currentUseFrontCamera = false
+    private var lastCommandTime = 0L
+    private var lastCommandText = ""
 
     private val wakeReplies = listOf(
-        "Sí, señor David.",
-        "A sus órdenes, David.",
+        "Sí, señor.",
+        "A sus órdenes, señor.",
         "Dígame, señor.",
-        "En línea y escuchando, señor David.",
-        "¿En qué le puedo ayudar hoy, David?"
+        "En línea y escuchando, señor.",
+        "¿En qué le puedo ayudar, señor?"
     )
 
     companion object {
         const val CHANNEL_ID = "jarvis_channel"
         const val NOTIF_ID = 1
-        var instance: JarvisService? = null
     }
 
     override fun onCreate() {
         super.onCreate()
-        instance = this
         MainActivity.isServiceRunning = true
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         tts = TextToSpeech(this, this)
@@ -363,20 +348,82 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         createNotificationChannel()
         startForeground(NOTIF_ID, buildNotification())
         setupFloatingBubble()
-        startListening()
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale("es", "ES")
-            tts?.setPitch(0.95f)
-            tts?.setSpeechRate(1.05f)
-            speak("Sistemas en línea. Buenos días, señor David. Estoy a sus órdenes.")
+            val esLocale = Locale("es", "US")
+            val result = tts?.setLanguage(esLocale)
+            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts?.language = Locale("es", "ES")
+            }
+
+            // Seleccionar la mejor voz natural / de red disponible en español
+            try {
+                val voices = tts?.voices ?: emptySet()
+                val bestVoice = voices
+                    .filter { it.locale.language.equals("es", ignoreCase = true) }
+                    .sortedWith(
+                        compareByDescending<android.speech.tts.Voice> { it.quality }
+                            .thenByDescending { it.isNetworkConnectionRequired }
+                    )
+                    .firstOrNull()
+                if (bestVoice != null) {
+                    tts?.voice = bestVoice
+                }
+            } catch (_: Exception) {}
+
+            tts?.setPitch(0.96f)
+            tts?.setSpeechRate(1.0f)
+
+            // Pausar el micrófono mientras J.A.R.V.I.S. habla para evitar que se repita a sí mismo
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    isSpeaking = true
+                    handler.post { stopListeningTemporarily() }
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    isSpeaking = false
+                    if (isListeningEnabled) {
+                        scheduleRestart(400)
+                    }
+                }
+
+                override fun onError(utteranceId: String?) {
+                    isSpeaking = false
+                    if (isListeningEnabled) {
+                        scheduleRestart(500)
+                    }
+                }
+            })
+
+            speak("Sistemas en línea. Estoy a sus órdenes, señor.")
+        } else {
+            startListening()
         }
     }
 
     fun speak(text: String) {
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_tts_${System.currentTimeMillis()}")
+        val ttsEngine = tts
+        if (ttsEngine == null) {
+            if (isListeningEnabled) scheduleRestart(400)
+            return
+        }
+        isSpeaking = true
+        stopListeningTemporarily()
+        ttsEngine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_tts_${System.currentTimeMillis()}")
+    }
+
+    private fun stopListeningTemporarily() {
+        isRestartScheduled = false
+        try {
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+            speechRecognizer = null
+        } catch (_: Exception) {}
+        bubbleView?.voiceLevel = 0f
+        bubbleView?.invalidate()
     }
 
     private fun createNotificationChannel() {
@@ -400,7 +447,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
         return builder
             .setContentTitle("J.A.R.V.I.S. activo")
-            .setContentText("A sus órdenes, señor David")
+            .setContentText("A sus órdenes, señor")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
     }
@@ -477,19 +524,17 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         bubbleView?.invalidate()
 
         if (isListeningEnabled) {
-            speak("Sistemas reactivados, señor David.")
-            startListening()
+            speak("Sistemas reactivados, señor.")
         } else {
-            speak("En modo de espera, señor. Toque la burbuja cuando me necesite.")
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-            speechRecognizer = null
+            stopListeningTemporarily()
+            tts?.speak("En modo de espera, señor.", TextToSpeech.QUEUE_FLUSH, null, "jarvis_off")
         }
     }
 
     private fun startListening() {
-        if (!isListeningEnabled) return
+        if (!isListeningEnabled || isSpeaking) return
         handler.post {
+            if (!isListeningEnabled || isSpeaking) return@post
             try {
                 speechRecognizer?.destroy()
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
@@ -501,12 +546,15 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     override fun onBeginningOfSpeech() {}
 
                     override fun onRmsChanged(rmsdB: Float) {
-                        val normalized = ((rmsdB + 2f) / 10f).coerceIn(0f, 1f)
-                        bubbleView?.voiceLevel = normalized
-                        bubbleView?.invalidate()
+                        if (!isSpeaking) {
+                            val normalized = ((rmsdB + 2f) / 10f).coerceIn(0f, 1f)
+                            bubbleView?.voiceLevel = normalized
+                            bubbleView?.invalidate()
+                        }
                     }
 
                     override fun onBufferReceived(buffer: ByteArray?) {}
+
                     override fun onEndOfSpeech() {
                         bubbleView?.voiceLevel = 0f
                         bubbleView?.invalidate()
@@ -515,14 +563,18 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     override fun onError(error: Int) {
                         bubbleView?.voiceLevel = 0f
                         bubbleView?.invalidate()
-                        scheduleRestart(600)
+                        if (!isSpeaking && isListeningEnabled) {
+                            scheduleRestart(600)
+                        }
                     }
 
                     override fun onResults(results: Bundle?) {
+                        if (isSpeaking) return
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val spoken = matches?.firstOrNull()?.lowercase(Locale.ROOT) ?: ""
+                        val spoken = matches?.firstOrNull()?.lowercase(Locale.ROOT)?.trim() ?: ""
                         if (spoken.isNotBlank()) {
-                            processCommand(spoken)
+                            val handled = processCommand(spoken)
+                            if (handled) return
                         }
                         scheduleRestart(450)
                     }
@@ -537,7 +589,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 }
                 speechRecognizer?.startListening(intent)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 scheduleRestart(1200)
             }
         }
@@ -552,8 +604,17 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }, delayMs)
     }
 
-    private fun processCommand(cmd: String) {
-        val cam = CameraActivity.activeInstance
+    /**
+     * Devuelve true si habló (porque el reinicio del micrófono lo hará onDone() del TTS).
+     */
+    private fun processCommand(cmd: String): Boolean {
+        val now = System.currentTimeMillis()
+        // Filtro anti-repetición: ignorar el mismo comando si ocurre en menos de 2.2 segundos
+        if (cmd == lastCommandText && (now - lastCommandTime) < 2200) {
+            return false
+        }
+        lastCommandText = cmd
+        lastCommandTime = now
 
         when {
             // --- 1. VOLUMEN ---
@@ -561,132 +622,102 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             cmd.contains("más volumen") || cmd.contains("mas volumen") ||
             cmd.contains("sube volumen") -> {
                 adjustVolume(AudioManager.ADJUST_RAISE, 3)
-                speak("Sí, señor. Subiendo el volumen.")
+                speak("Subiendo el volumen, señor.")
+                return true
             }
 
             cmd.contains("bajar volumen") || cmd.contains("baja el volumen") ||
             cmd.contains("menos volumen") || cmd.contains("baja volumen") -> {
                 adjustVolume(AudioManager.ADJUST_LOWER, 3)
-                speak("Enseguida, David. Bajando el volumen.")
+                speak("Bajando el volumen, señor.")
+                return true
             }
 
             cmd.contains("volumen máximo") || cmd.contains("volumen maximo") ||
             cmd.contains("todo el volumen") -> {
                 val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, max, AudioManager.FLAG_SHOW_UI)
-                speak("Volumen al máximo, señor David.")
+                speak("Volumen al máximo, señor.")
+                return true
             }
 
             cmd.contains("silencio") || cmd.contains("mute") || cmd.contains("silenciar") -> {
                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, AudioManager.FLAG_SHOW_UI)
                 speak("Audio silenciado, señor.")
+                return true
             }
 
             // --- 2. MÚSICA ---
             cmd.contains("pausa") || cmd.contains("pausar") || cmd.contains("detener música") -> {
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
-                speak("Música pausada, señor David.")
+                speak("Música pausada, señor.")
+                return true
             }
 
             cmd.contains("play") || cmd.contains("reproducir") || cmd.contains("pon música") ||
+            cmd.contains("reproduce música") || cmd.contains("reproduce musica") ||
             cmd.contains("continuar música") || cmd.contains("reanudar") -> {
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-                speak("Reanudando su música, señor.")
+                speak("Reanudando la música, señor.")
+                return true
             }
 
             cmd.contains("siguiente") || cmd.contains("cambiar música") ||
             cmd.contains("otra canción") || cmd.contains("cambia la canción") -> {
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-                speak("Cambiando a la siguiente canción, David.")
+                speak("Siguiente canción, señor.")
+                return true
             }
 
             cmd.contains("anterior") || cmd.contains("canción anterior") -> {
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-                speak("Regresando a la canción anterior, señor.")
+                speak("Canción anterior, señor.")
+                return true
             }
 
-            // --- 3. CÁMARA (2 PASOS: ABRIR -> TOMAR FOTO) ---
-            cmd.contains("cerrar cámara") || cmd.contains("cierra la cámara") ||
-            cmd.contains("cerrar camara") || cmd.contains("cierra la camara") -> {
-                if (cam != null) {
-                    cam.closeCameraScreen()
-                    speak("Cerrando la cámara, señor David.")
-                } else {
-                    speak("La cámara ya está cerrada, señor.")
-                }
+            // --- 3. CÁMARA NATIVA DEL TELÉFONO ---
+            cmd.contains("cámara frontal") || cmd.contains("camara frontal") || cmd.contains("selfie") -> {
+                openNativeCamera(front = true)
+                speak("Abriendo la cámara frontal, señor.")
+                return true
             }
 
             cmd.contains("abre la cámara") || cmd.contains("abrir cámara") ||
             cmd.contains("abre la camara") || cmd.contains("abrir camara") ||
+            cmd.contains("cámara trasera") || cmd.contains("camara trasera") ||
             cmd.contains("inicia la cámara") -> {
-                val useFront = cmd.contains("frontal") || cmd.contains("selfie")
-                currentUseFrontCamera = useFront
-                val lado = if (useFront) "frontal" else "trasera"
-                speak("Sí, señor David. Abriendo la cámara $lado. Avíseme cuando quiera que tome la foto.")
-                launchCamera(front = useFront)
-            }
-
-            cmd.contains("cámara frontal") || cmd.contains("camara frontal") || cmd.contains("selfie") -> {
-                currentUseFrontCamera = true
-                if (cam != null) {
-                    speak("Cambiando a la cámara frontal, señor.")
-                    cam.switchCamera(front = true)
-                } else {
-                    speak("Abriendo cámara frontal, señor David. Dígame toma la foto cuando esté listo.")
-                    launchCamera(front = true)
-                }
-            }
-
-            cmd.contains("cámara trasera") || cmd.contains("camara trasera") -> {
-                currentUseFrontCamera = false
-                if (cam != null) {
-                    speak("Cambiando a la cámara trasera, señor.")
-                    cam.switchCamera(front = false)
-                } else {
-                    speak("Abriendo cámara trasera, señor David. Dígame toma la foto cuando esté listo.")
-                    launchCamera(front = false)
-                }
-            }
-
-            cmd.contains("cambiar cámara") || cmd.contains("cambia de cámara") ||
-            cmd.contains("voltear cámara") || cmd.contains("cambia cámara") -> {
-                currentUseFrontCamera = !currentUseFrontCamera
-                val lado = if (currentUseFrontCamera) "frontal" else "trasera"
-                if (cam != null) {
-                    speak("Cambiando a cámara $lado, señor David.")
-                    cam.switchCamera(front = currentUseFrontCamera)
-                } else {
-                    speak("Abriendo cámara $lado, señor.")
-                    launchCamera(front = currentUseFrontCamera)
-                }
+                openNativeCamera(front = false)
+                speak("Abriendo la cámara, señor.")
+                return true
             }
 
             cmd.contains("toma la foto") || cmd.contains("tomar foto") ||
             cmd.contains("toma foto") || cmd.contains("saca la foto") ||
             cmd.contains("captura") -> {
-                if (cam != null) {
-                    speak("Capturando imagen ahora, señor David.")
-                    cam.captureNow()
-                } else {
-                    speak("Primero abriré la cámara, señor. Dígame toma la foto cuando esté listo.")
-                    launchCamera(front = currentUseFrontCamera)
-                }
+                // Envía el botón físico de cámara / volumen para disparar dentro de la app de cámara nativa
+                sendCameraShutterKey()
+                speak("Listo, señor.")
+                return true
             }
 
             // --- 4. SALUDO / RESPUESTA ESTILO JARVIS ---
             cmd.contains("jarvis") || cmd.contains("estás ahí") || cmd.contains("estas ahi") ||
             cmd.contains("hola") || cmd.contains("me escuchas") -> {
                 speak(wakeReplies.random())
+                return true
             }
 
             cmd.contains("gracias") -> {
-                speak("Es un placer servirle, señor David.")
+                speak("Es un placer servirle, señor.")
+                return true
             }
 
             cmd.contains("cómo estás") || cmd.contains("como estas") -> {
-                speak("Todos mis sistemas operan al cien por ciento, señor David.")
+                speak("Todos mis sistemas operan correctamente, señor.")
+                return true
             }
         }
+        return false
     }
 
     private fun adjustVolume(direction: Int, steps: Int) {
@@ -706,19 +737,37 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         audioManager.dispatchMediaKeyEvent(up)
     }
 
-    private fun launchCamera(front: Boolean) {
-        val intent = Intent(this, CameraActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra("USE_FRONT", front)
+    private fun sendCameraShutterKey() {
+        val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CAMERA)
+        val up = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CAMERA)
+        audioManager.dispatchMediaKeyEvent(down)
+        audioManager.dispatchMediaKeyEvent(up)
+    }
+
+    private fun openNativeCamera(front: Boolean) {
+        try {
+            val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (front) {
+                    putExtra("android.intent.extras.CAMERA_FACING", 1)
+                    putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
+                    putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
+                } else {
+                    putExtra("android.intent.extras.CAMERA_FACING", 0)
+                    putExtra("android.intent.extra.LENS_FACING_BACK", 1)
+                }
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "No se pudo abrir la cámara del teléfono", Toast.LENGTH_SHORT).show()
         }
-        startActivity(intent)
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        instance = null
         MainActivity.isServiceRunning = false
         isListeningEnabled = false
+        isSpeaking = false
         handler.removeCallbacksAndMessages(null)
         speechRecognizer?.destroy()
         tts?.shutdown()
@@ -726,232 +775,4 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-}
-
-/**
- * Cámara controlada por voz:
- * - Se queda abierta esperando el comando "toma la foto".
- * - Permite cambiar entre cámara frontal y trasera en vivo.
- * - Guarda la foto en la galería y avisa por voz.
- */
-class CameraActivity : Activity() {
-
-    private lateinit var textureView: TextureView
-    private var cameraDevice: CameraDevice? = null
-    private var captureSession: CameraCaptureSession? = null
-    private var imageReader: ImageReader? = null
-    private var bgThread: HandlerThread? = null
-    private var bgHandler: Handler? = null
-    private var useFront = false
-    private var isCapturing = false
-
-    companion object {
-        var activeInstance: CameraActivity? = null
-    }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        activeInstance = this
-        useFront = intent.getBooleanExtra("USE_FRONT", false)
-
-        val container = FrameLayout(this)
-        textureView = TextureView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        }
-        container.addView(textureView)
-
-        val hintBanner = TextView(this).apply {
-            text = "Di \"toma la foto\", \"cámara frontal/trasera\" o \"cierra la cámara\""
-            textSize = 14f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#88000000"))
-            gravity = Gravity.CENTER
-            setPadding(24, 32, 24, 32)
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM
-            )
-        }
-        container.addView(hintBanner)
-
-        setContentView(container)
-        startBackgroundThread()
-
-        if (textureView.isAvailable) {
-            openCamera()
-        } else {
-            textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, w: Int, h: Int) {
-                    openCamera()
-                }
-                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, w: Int, h: Int) {}
-                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
-                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
-            }
-        }
-    }
-
-    override fun onNewIntent(intent: Intent?) {
-        super.onNewIntent(intent)
-        val newFront = intent?.getBooleanExtra("USE_FRONT", useFront) ?: useFront
-        if (newFront != useFront) {
-            switchCamera(newFront)
-        }
-    }
-
-    fun switchCamera(front: Boolean) {
-        useFront = front
-        runOnUiThread {
-            closeCameraResources()
-            openCamera()
-        }
-    }
-
-    fun captureNow() {
-        if (isCapturing) return
-        isCapturing = true
-        bgHandler?.post { takePicture() }
-    }
-
-    fun closeCameraScreen() {
-        runOnUiThread { finish() }
-    }
-
-    private fun startBackgroundThread() {
-        bgThread = HandlerThread("JarvisCamera").also { it.start() }
-        bgHandler = Handler(bgThread!!.looper)
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun openCamera() {
-        val manager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        val targetFacing = if (useFront) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
-        var selectedId: String? = null
-
-        for (id in manager.cameraIdList) {
-            val chars = manager.getCameraCharacteristics(id)
-            if (chars.get(CameraCharacteristics.LENS_FACING) == targetFacing) {
-                selectedId = id
-                break
-            }
-        }
-        if (selectedId == null) selectedId = manager.cameraIdList.firstOrNull()
-        if (selectedId == null) {
-            finish()
-            return
-        }
-
-        imageReader = ImageReader.newInstance(1280, 720, ImageFormat.JPEG, 2).apply {
-            setOnImageAvailableListener({ reader ->
-                val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
-                val buffer = image.planes[0].buffer
-                val bytes = ByteArray(buffer.remaining())
-                buffer.get(bytes)
-                image.close()
-                saveImageToGallery(bytes)
-                isCapturing = false
-                runOnUiThread {
-                    Toast.makeText(this@CameraActivity, "¡Foto guardada en la galería!", Toast.LENGTH_SHORT).show()
-                    JarvisService.instance?.speak("Foto guardada en su galería, señor David.")
-                }
-            }, bgHandler)
-        }
-
-        manager.openCamera(selectedId, object : CameraDevice.StateCallback() {
-            override fun onOpened(camera: CameraDevice) {
-                cameraDevice = camera
-                createPreviewSession()
-            }
-            override fun onDisconnected(camera: CameraDevice) {
-                camera.close()
-                finish()
-            }
-            override fun onError(camera: CameraDevice, error: Int) {
-                camera.close()
-                finish()
-            }
-        }, bgHandler)
-    }
-
-    private fun createPreviewSession() {
-        val camera = cameraDevice ?: return
-        val readerSurface = imageReader?.surface ?: return
-        val texture = textureView.surfaceTexture ?: return
-        texture.setDefaultBufferSize(1280, 720)
-        val previewSurface = Surface(texture)
-
-        val previewRequest = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-            addTarget(previewSurface)
-        }
-
-        @Suppress("DEPRECATION")
-        camera.createCaptureSession(
-            listOf(previewSurface, readerSurface),
-            object : CameraCaptureSession.StateCallback() {
-                override fun onConfigured(session: CameraCaptureSession) {
-                    captureSession = session
-                    try {
-                        session.setRepeatingRequest(previewRequest.build(), null, bgHandler)
-                    } catch (e: Exception) {
-                        finish()
-                    }
-                }
-                override fun onConfigureFailed(session: CameraCaptureSession) {
-                    finish()
-                }
-            },
-            bgHandler
-        )
-    }
-
-    private fun takePicture() {
-        val camera = cameraDevice ?: run { isCapturing = false; return }
-        val session = captureSession ?: run { isCapturing = false; return }
-        val readerSurface = imageReader?.surface ?: run { isCapturing = false; return }
-
-        try {
-            val captureBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                addTarget(readerSurface)
-                set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                set(CaptureRequest.JPEG_ORIENTATION, if (useFront) 270 else 90)
-            }
-            session.capture(captureBuilder.build(), null, bgHandler)
-        } catch (e: Exception) {
-            isCapturing = false
-        }
-    }
-
-    private fun saveImageToGallery(bytes: ByteArray) {
-        val filename = "JARVIS_${System.currentTimeMillis()}.jpg"
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/JARVIS")
-            }
-        }
-        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
-        val out: OutputStream? = contentResolver.openOutputStream(uri)
-        out?.use { it.write(bytes) }
-    }
-
-    private fun closeCameraResources() {
-        captureSession?.close()
-        captureSession = null
-        cameraDevice?.close()
-        cameraDevice = null
-        imageReader?.close()
-        imageReader = null
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        if (activeInstance == this) activeInstance = null
-        closeCameraResources()
-        bgThread?.quitSafely()
-    }
 }
