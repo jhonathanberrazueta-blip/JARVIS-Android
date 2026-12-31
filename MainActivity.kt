@@ -4,6 +4,7 @@ import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -16,6 +17,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.RectF
 import android.media.AudioManager
 import android.net.Uri
@@ -31,12 +33,16 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -61,9 +67,22 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val REQ_PERMISSIONS = 101
         const val REQ_OVERLAY = 102
-        const val GROQ_API_KEY = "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"
-        const val GROQ_MODEL = "llama-3.1-8b-instant"
+        const val PREFS_NAME = "jarvis_prefs"
+        const val KEY_GROQ_API = "groq_api_key"
+        const val DEFAULT_GROQ_API_KEY = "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"
+        const val GROQ_MODEL = "llama-3.3-70b-versatile"
         var isServiceRunning = false
+
+        fun getSavedGroqKey(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val saved = prefs.getString(KEY_GROQ_API, "")?.trim() ?: ""
+            return if (saved.isNotEmpty()) saved else DEFAULT_GROQ_API_KEY
+        }
+
+        fun saveGroqKey(context: Context, key: String) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putString(KEY_GROQ_API, key.trim()).apply()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,11 +105,11 @@ class MainActivity : AppCompatActivity() {
         root.addView(title)
 
         val density = resources.displayMetrics.density
-        val buttonSize = (280 * density).toInt()
+        val buttonSize = (260 * density).toInt()
         reactorView = JarvisReactorView(this).apply {
             layoutParams = LinearLayout.LayoutParams(buttonSize, buttonSize).apply {
-                topMargin = (50 * density).toInt()
-                bottomMargin = (50 * density).toInt()
+                topMargin = (40 * density).toInt()
+                bottomMargin = (36 * density).toInt()
             }
             setOnClickListener {
                 toggleJarvis()
@@ -107,7 +126,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(statusText)
 
         val hintText = TextView(this).apply {
-            text = "\nComandos:\n• \"Jarvis\" (saludo)\n• \"Subir / bajar volumen\" • \"Silencio\"\n• \"Pausa\" • \"Play\" • \"Siguiente\" • \"Anterior\"\n• \"Cámara frontal\" • \"Cámara trasera\"\n• \"Toma la foto\" • \"Graba video\" • \"Detén grabación\"\n• O haz cualquier pregunta (Groq AI)"
+            text = "\nComandos:\n• \"Jarvis\" (saludo)\n• \"Subir / bajar volumen\" • \"Silencio\"\n• \"Pausa\" • \"Play\" • \"Siguiente\" • \"Anterior\"\n• \"Cámara frontal\" • \"Cámara trasera\"\n• \"Toma la foto\" • \"Graba video\" • \"Detén grabación\"\n• Con música activa: toca la burbuja para hablar"
             textSize = 12f
             setTextColor(Color.parseColor("#546E7A"))
             gravity = Gravity.CENTER
@@ -115,8 +134,56 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(hintText)
 
+        // Botón para cambiar y guardar la API Key de Groq sin recompilar
+        val keyButton = Button(this).apply {
+            text = "Configurar clave Groq"
+            textSize = 12f
+            setTextColor(Color.parseColor("#80D8FF"))
+            setBackgroundColor(Color.parseColor("#14202B"))
+            setPadding(32, 16, 32, 16)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (28 * density).toInt()
+            }
+            setOnClickListener { showApiKeyDialog() }
+        }
+        root.addView(keyButton)
+
         setContentView(root)
         checkAndRequestPermissions()
+    }
+
+    private fun showApiKeyDialog() {
+        val currentKey = getSavedGroqKey(this)
+        val input = EditText(this).apply {
+            setText(currentKey)
+            hint = "gsk_..."
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            setPadding(40, 28, 40, 28)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Clave API de Groq")
+            .setMessage("Pega tu clave de GroqCloud (gsk_...) para guardarla en el teléfono sin recompilar la app.")
+            .setView(input)
+            .setPositiveButton("Guardar") { _, _ ->
+                val newKey = input.text.toString().trim()
+                if (newKey.startsWith("gsk_")) {
+                    saveGroqKey(this, newKey)
+                    Toast.makeText(this, "Clave Groq guardada correctamente", Toast.LENGTH_SHORT).show()
+                } else if (newKey.isEmpty()) {
+                    Toast.makeText(this, "La clave no puede estar vacía", Toast.LENGTH_SHORT).show()
+                } else {
+                    saveGroqKey(this, newKey)
+                    Toast.makeText(this, "Clave guardada (revisa que empiece con gsk_)", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     override fun onResume() {
@@ -242,14 +309,55 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     fun tapShutterButton(): Boolean {
+        val root = rootInActiveWindow
+        if (root != null) {
+            val targetNode = findShutterNode(root)
+            if (targetNode != null) {
+                if (targetNode.isClickable && targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true
+                }
+                val rect = Rect()
+                targetNode.getBoundsInScreen(rect)
+                if (!rect.isEmpty) {
+                    return performTap(rect.exactCenterX(), rect.exactCenterY())
+                }
+            }
+        }
+
         val metrics = resources.displayMetrics
         val x = metrics.widthPixels / 2f
-        // Posición estándar del botón redondo de foto / video en la parte inferior de la cámara
-        val y = metrics.heightPixels * 0.87f
+        val y = metrics.heightPixels * 0.85f
+        return performTap(x, y)
+    }
 
+    private fun findShutterNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val keywords = listOf(
+            "shutter", "take picture", "take photo", "capture",
+            "tomar foto", "hacer foto", "sacar foto", "obturador",
+            "capturar", "record", "grabar", "start recording",
+            "stop recording", "detener", "pausar grabación"
+        )
+
+        val desc = node.contentDescription?.toString()?.lowercase(Locale.ROOT) ?: ""
+        val text = node.text?.toString()?.lowercase(Locale.ROOT) ?: ""
+        val viewId = node.viewIdResourceName?.lowercase(Locale.ROOT) ?: ""
+
+        if (keywords.any { desc.contains(it) || text.contains(it) || viewId.contains(it) }) {
+            return node
+        }
+
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findShutterNode(child)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun performTap(x: Float, y: Float): Boolean {
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 100))
             .build()
         return dispatchGesture(gesture, null, null)
     }
@@ -361,7 +469,9 @@ class BubbleView(context: Context) : View(context) {
 }
 
 /**
- * Servicio en primer plano: burbuja, voz natural sin bucles, comandos locales y Groq AI.
+ * Servicio en primer plano:
+ * - Si hay música sonando (Spotify / YouTube), NO activa el micrófono en bucle para no pausarla.
+ * - Al tocar la burbuja mientras hay música, escucha una orden sin interrumpir en bucle.
  */
 class JarvisService : Service(), TextToSpeech.OnInitListener {
 
@@ -375,6 +485,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var isListeningEnabled = true
     private var isSpeaking = false
     private var isRestartScheduled = false
+    private var forceListenOnce = false
     private var lastCommandTime = 0L
     private var lastCommandText = ""
 
@@ -436,7 +547,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 override fun onDone(utteranceId: String?) {
                     isSpeaking = false
                     if (isListeningEnabled) {
-                        scheduleRestart(400)
+                        scheduleRestart(450)
                     }
                 }
 
@@ -568,6 +679,13 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun toggleListeningFromBubble() {
+        if (audioManager.isMusicActive && isListeningEnabled) {
+            forceListenOnce = true
+            stopListeningTemporarily()
+            startListening()
+            return
+        }
+
         isListeningEnabled = !isListeningEnabled
         bubbleView?.isListening = isListeningEnabled
         bubbleView?.voiceLevel = 0f
@@ -576,6 +694,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (isListeningEnabled) {
             speak("Sistemas reactivados, señor.")
         } else {
+            forceListenOnce = false
             stopListeningTemporarily()
             tts?.speak("En modo de espera, señor.", TextToSpeech.QUEUE_FLUSH, null, "jarvis_off")
         }
@@ -583,6 +702,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun startListening() {
         if (!isListeningEnabled || isSpeaking) return
+
+        if (audioManager.isMusicActive && !forceListenOnce) {
+            scheduleRestart(2500)
+            return
+        }
+
         handler.post {
             if (!isListeningEnabled || isSpeaking) return@post
             try {
@@ -613,12 +738,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     override fun onError(error: Int) {
                         bubbleView?.voiceLevel = 0f
                         bubbleView?.invalidate()
+                        forceListenOnce = false
                         if (!isSpeaking && isListeningEnabled) {
-                            scheduleRestart(600)
+                            scheduleRestart(if (audioManager.isMusicActive) 2500 else 700)
                         }
                     }
 
                     override fun onResults(results: Bundle?) {
+                        forceListenOnce = false
                         if (isSpeaking) return
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val spoken = matches?.firstOrNull()?.lowercase(Locale.ROOT)?.trim() ?: ""
@@ -626,7 +753,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             val handled = processCommand(spoken)
                             if (handled) return
                         }
-                        scheduleRestart(450)
+                        scheduleRestart(if (audioManager.isMusicActive) 2500 else 500)
                     }
 
                     override fun onPartialResults(partialResults: Bundle?) {}
@@ -640,7 +767,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 }
                 speechRecognizer?.startListening(intent)
             } catch (_: Exception) {
-                scheduleRestart(1200)
+                forceListenOnce = false
+                scheduleRestart(1500)
             }
         }
     }
@@ -721,7 +849,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 return true
             }
 
-            // --- 3. CÁMARA NATIVA DEL TELÉFONO (FRONTAL, TRASERA, FOTO Y VIDEO) ---
+            // --- 3. CÁMARA NATIVA DEL TELÉFONO ---
             cmd.contains("cámara frontal") || cmd.contains("camara frontal") || cmd.contains("selfie") -> {
                 openNativeCamera(front = true, video = false)
                 speak("Abriendo la cámara frontal, señor.")
@@ -749,7 +877,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 speak("Abriendo cámara en modo video, señor.")
                 handler.postDelayed({
                     JarvisAccessibilityService.instance?.tapShutterButton()
-                }, 1500)
+                }, 1800)
                 return true
             }
 
@@ -799,9 +927,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun askGroq(question: String) {
-        val apiKey = MainActivity.GROQ_API_KEY
+        val apiKey = MainActivity.getSavedGroqKey(this)
         if (apiKey.isBlank()) {
-            speak("Señor, no hay una clave de Groq configurada.")
+            speak("Señor, no hay una clave de Groq configurada. Presione el botón Configurar clave Groq en la pantalla principal.")
             return
         }
 
@@ -814,9 +942,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Authorization", "Bearer $apiKey")
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.connectTimeout = 10000
-                conn.readTimeout = 15000
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                conn.setRequestProperty("Accept", "application/json")
+                conn.setRequestProperty("User-Agent", "JarvisAndroid/3.0")
+                conn.connectTimeout = 15000
+                conn.readTimeout = 20000
                 conn.doOutput = true
 
                 val messages = JSONArray().apply {
@@ -842,14 +972,16 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     put("max_tokens", 120)
                 }
 
-                OutputStreamWriter(conn.outputStream).use {
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
                     it.write(body.toString())
                     it.flush()
                 }
 
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val responseText = BufferedReader(InputStreamReader(stream)).use { it.readText() }
+                val responseText = if (stream != null) {
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+                } else ""
                 conn.disconnect()
 
                 val reply = if (code in 200..299) {
@@ -860,13 +992,23 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         .getString("content")
                         .trim()
                 } else {
-                    "Disculpe, señor. Hubo un problema al conectar con Groq."
+                    handler.post {
+                        Toast.makeText(this@JarvisService, "Groq HTTP $code: $responseText", Toast.LENGTH_LONG).show()
+                    }
+                    when (code) {
+                        401 -> "Señor, la clave de Groq no es válida o fue desactivada. Puede cambiarla en Configurar clave Groq."
+                        404 -> "Señor, el modelo de Groq no está disponible."
+                        429 -> "Señor, se alcanzó el límite de peticiones de Groq."
+                        else -> "Señor, Groq respondió con un error código $code."
+                    }
                 }
 
                 handler.post { speak(reply) }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "sin conexión"
                 handler.post {
-                    speak("Disculpe, señor. No pude obtener respuesta de Groq en este momento.")
+                    Toast.makeText(this@JarvisService, "Error Groq: $msg", Toast.LENGTH_LONG).show()
+                    speak("Señor, hubo un error de conexión con Groq. Verifique su internet.")
                 }
             }
         }.start()
@@ -918,6 +1060,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         MainActivity.isServiceRunning = false
         isListeningEnabled = false
         isSpeaking = false
+        forceListenOnce = false
         handler.removeCallbacksAndMessages(null)
         speechRecognizer?.destroy()
         tts?.shutdown()
