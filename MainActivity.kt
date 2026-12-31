@@ -1,6 +1,8 @@
 package com.example.jarvis
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -12,6 +14,7 @@ import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.media.AudioManager
@@ -33,6 +36,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -57,8 +61,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val REQ_PERMISSIONS = 101
         const val REQ_OVERLAY = 102
-        // 👇 PEGA AQUÍ TU API KEY DE GROQ (empieza con gsk_...)
-        const val GROQ_API_KEY = "TU_API_KEY_DE_GROQ_AQUI"
+        const val GROQ_API_KEY = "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"
         const val GROQ_MODEL = "llama-3.1-8b-instant"
         var isServiceRunning = false
     }
@@ -104,7 +107,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(statusText)
 
         val hintText = TextView(this).apply {
-            text = "\nComandos:\n• \"Jarvis\" (saludo)\n• \"Subir / bajar volumen\" • \"Silencio\"\n• \"Pausa\" • \"Play\" • \"Siguiente\" • \"Anterior\"\n• \"Abre la cámara\" • \"Cámara frontal\" • \"Toma la foto\"\n• O haz cualquier pregunta (Groq AI)"
+            text = "\nComandos:\n• \"Jarvis\" (saludo)\n• \"Subir / bajar volumen\" • \"Silencio\"\n• \"Pausa\" • \"Play\" • \"Siguiente\" • \"Anterior\"\n• \"Cámara frontal\" • \"Cámara trasera\"\n• \"Toma la foto\" • \"Graba video\" • \"Detén grabación\"\n• O haz cualquier pregunta (Groq AI)"
             textSize = 12f
             setTextColor(Color.parseColor("#546E7A"))
             gravity = Gravity.CENTER
@@ -123,8 +126,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateUI() {
         reactorView.setActive(isServiceRunning)
+        val accOk = JarvisAccessibilityService.instance != null
         statusText.text = if (isServiceRunning) {
-            "J.A.R.V.I.S. EN LÍNEA, SEÑOR\nBurbuja, voz y Groq activos"
+            if (accOk) "J.A.R.V.I.S. EN LÍNEA, SEÑOR\nCámara por voz y Groq activos"
+            else "J.A.R.V.I.S. EN LÍNEA, SEÑOR\n(Activa Accesibilidad para tomar fotos/video)"
         } else {
             "APAGADO\nToca el reactor para encender"
         }
@@ -210,6 +215,43 @@ class MainActivity : AppCompatActivity() {
             )
             startActivityForResult(intent, REQ_OVERLAY)
         }
+    }
+}
+
+/**
+ * Servicio de Accesibilidad para presionar el botón de obturador dentro de la cámara nativa.
+ */
+class JarvisAccessibilityService : AccessibilityService() {
+
+    companion object {
+        var instance: JarvisAccessibilityService? = null
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+    override fun onInterrupt() {}
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (instance == this) instance = null
+    }
+
+    fun tapShutterButton(): Boolean {
+        val metrics = resources.displayMetrics
+        val x = metrics.widthPixels / 2f
+        // Posición estándar del botón redondo de foto / video en la parte inferior de la cámara
+        val y = metrics.heightPixels * 0.87f
+
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
+            .build()
+        return dispatchGesture(gesture, null, null)
     }
 }
 
@@ -679,31 +721,64 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 return true
             }
 
-            // --- 3. CÁMARA NATIVA DEL TELÉFONO ---
+            // --- 3. CÁMARA NATIVA DEL TELÉFONO (FRONTAL, TRASERA, FOTO Y VIDEO) ---
             cmd.contains("cámara frontal") || cmd.contains("camara frontal") || cmd.contains("selfie") -> {
-                openNativeCamera(front = true)
+                openNativeCamera(front = true, video = false)
                 speak("Abriendo la cámara frontal, señor.")
+                return true
+            }
+
+            cmd.contains("cámara trasera") || cmd.contains("camara trasera") -> {
+                openNativeCamera(front = false, video = false)
+                speak("Abriendo la cámara trasera, señor.")
                 return true
             }
 
             cmd.contains("abre la cámara") || cmd.contains("abrir cámara") ||
             cmd.contains("abre la camara") || cmd.contains("abrir camara") ||
-            cmd.contains("cámara trasera") || cmd.contains("camara trasera") ||
             cmd.contains("inicia la cámara") -> {
-                openNativeCamera(front = false)
+                openNativeCamera(front = false, video = false)
                 speak("Abriendo la cámara, señor.")
+                return true
+            }
+
+            cmd.contains("graba") || cmd.contains("grabar") || cmd.contains("modo video") ||
+            cmd.contains("abre video") || cmd.contains("abrir video") -> {
+                val useFront = cmd.contains("frontal") || cmd.contains("selfie")
+                openNativeCamera(front = useFront, video = true)
+                speak("Abriendo cámara en modo video, señor.")
+                handler.postDelayed({
+                    JarvisAccessibilityService.instance?.tapShutterButton()
+                }, 1500)
+                return true
+            }
+
+            cmd.contains("detén la grabación") || cmd.contains("deten la grabacion") ||
+            cmd.contains("para de grabar") || cmd.contains("detener video") -> {
+                val acc = JarvisAccessibilityService.instance
+                if (acc != null) {
+                    acc.tapShutterButton()
+                    speak("Grabación detenida, señor.")
+                } else {
+                    speak("Señor, active el servicio de accesibilidad para controlar el botón de grabación.")
+                }
                 return true
             }
 
             cmd.contains("toma la foto") || cmd.contains("tomar foto") ||
             cmd.contains("toma foto") || cmd.contains("saca la foto") ||
             cmd.contains("captura") -> {
-                sendCameraShutterKey()
-                speak("Listo, señor.")
+                val acc = JarvisAccessibilityService.instance
+                if (acc != null) {
+                    acc.tapShutterButton()
+                    speak("Listo, señor.")
+                } else {
+                    speak("Señor, active J.A.R.V.I.S. en Accesibilidad para poder presionar el botón de la cámara.")
+                }
                 return true
             }
 
-            // --- 4. SALUDO RÁPIDO (solo si dice únicamente "jarvis" o "hola") ---
+            // --- 4. SALUDO RÁPIDO ---
             cmd == "jarvis" || cmd == "hola jarvis" || cmd == "hola" || cmd == "me escuchas" -> {
                 speak(wakeReplies.random())
                 return true
@@ -725,12 +800,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun askGroq(question: String) {
         val apiKey = MainActivity.GROQ_API_KEY
-        if (apiKey.isBlank() || apiKey == "TU_API_KEY_DE_GROQ_AQUI") {
-            speak("Señor, primero debe colocar su clave de Groq en el código.")
+        if (apiKey.isBlank()) {
+            speak("Señor, no hay una clave de Groq configurada.")
             return
         }
 
-        // Pausar el micrófono mientras Groq responde
         isSpeaking = true
         stopListeningTemporarily()
 
@@ -815,16 +889,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         audioManager.dispatchMediaKeyEvent(up)
     }
 
-    private fun sendCameraShutterKey() {
-        val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CAMERA)
-        val up = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CAMERA)
-        audioManager.dispatchMediaKeyEvent(down)
-        audioManager.dispatchMediaKeyEvent(up)
-    }
-
-    private fun openNativeCamera(front: Boolean) {
+    private fun openNativeCamera(front: Boolean, video: Boolean) {
         try {
-            val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
+            val action = if (video) {
+                MediaStore.INTENT_ACTION_VIDEO_CAMERA
+            } else {
+                MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA
+            }
+            val intent = Intent(action).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 if (front) {
                     putExtra("android.intent.extras.CAMERA_FACING", 1)
